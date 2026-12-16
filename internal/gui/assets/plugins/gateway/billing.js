@@ -1,0 +1,388 @@
+// The prepaid ledger is read only while its section is open. Each write
+// gets a new snapshot. The client's totals never decide the next balance.
+let data, selected, read = 0, writing = false, tab = "orgs";
+
+// Servers predating the currency field only wrote USD. An explicit
+// unknown currency must never label amounts or authorize an edit.
+function ledgerCurrency(snapshot, expected) {
+  const code = snapshot && (snapshot.currency === undefined ? "USD" : snapshot.currency);
+  if ((code !== "CNY" && code !== "USD") || (expected && code !== expected)) {
+    throw new Error(t("The billing currency changed or is unknown. Refresh before continuing."));
+  }
+  return code;
+}
+
+const money = (value) => {
+  const [whole, fraction = ""] = value.split(".");
+  return (data.currency === "CNY" ? "¥" : "$") + whole + "." + fraction.replace(/0+$/, "").padEnd(2, "0");
+};
+const count = (value) => value.toLocaleString(intlLang());
+
+function button(label, cls, fn) {
+  const b = el("button", "text " + cls, label);
+  b.type = "button";
+  b.onclick = fn;
+  return b;
+}
+
+export async function loadBilling() {
+  if (writing) return;
+  const box = $("#billing"), n = ++read;
+  if (!box || box.hidden) return;
+  box.setAttribute("aria-busy", "true");
+  if (!box.childElementCount) box.append(el("p", "bill-note", t("Loading…")));
+  try {
+    const result = await api("billing");
+    if (n !== read) return;
+    data = null;
+    data = { ...result, currency: ledgerCurrency(result) };
+    draw();
+  } catch (err) {
+    if (n !== read) return;
+    const why = el("div", "bill-bar bill-err", t(err.message));
+    why.setAttribute("role", "alert");
+    why.append(button(t("Try again"), "", loadBilling));
+    box.replaceChildren(why);
+  } finally {
+    if (n === read) box.removeAttribute("aria-busy");
+  }
+}
+
+async function change(action, body) {
+  if (writing) return;
+  writing = true;
+  read++;
+  try {
+    const result = await api("billing/" + action, body);
+    if (result.org) selected = result.org.id;
+    return result;
+  } finally {
+    writing = false;
+    loadBilling();
+  }
+}
+
+function draw() {
+  const box = $("#billing"), bar = el("div", "bill-bar");
+  const prices = tab === "prices";
+  bar.append(segs([["orgs", t("Organizations")], ["prices", t("Model prices")]], tab, (next) => { tab = next; draw(); }),
+    el("span", "grow"), button(t("Refresh"), "bill-refresh", loadBilling),
+    button(prices ? t("Add price") : t("Add organization"), "bill-add primary", () => prices ? priceEditor() : orgEditor()));
+  box.replaceChildren(bar);
+  const backend = data.backend === "postgres" ? "PostgreSQL" : data.backend === "sqlite" || data.backend === undefined ? "SQLite" : t("Unknown");
+  const ledger = [t("Billing database") + " · " + backend];
+  if (data.currency === "USD") ledger.push(t("This legacy ledger uses US dollars (USD). No amounts are converted."));
+  else if (!prices) ledger.push(t("This ledger uses Chinese yuan (CNY)."));
+  box.append(el("p", "bill-note", ledger.join(" · ")));
+  if (prices) {
+    box.append(el("p", "bill-note", priceHint()));
+    for (const p of data.prices) {
+      const r = el("div", "row bill-price"), who = el("div", "who");
+      who.append(el("div", "name", p.model), el("div", "sub", [
+        t("Input") + " " + money(p.input), t("Output") + " " + money(p.output), "×" + p.factor,
+      ].join(" · ")));
+      r.append(who);
+      if (p.off) r.append(el("span", "bill-off", t("disabled")));
+      r.append(button(t("Edit"), "", () => priceEditor(p)));
+      box.append(r);
+    }
+    return;
+  }
+  box.append(el("p", "bill-note", t("Each organization's API keys share its prepaid balance. Set model prices and add funds before use.")));
+  for (const org of data.orgs) {
+    const open = selected === org.id;
+    const head = el("button", "row bill-org");
+    head.setAttribute("aria-expanded", String(open));
+    const name = el("span", "name own-name", org.name);
+    head.append(name, el("span", "bill-factor", "×" + org.factor));
+    if (org.off) head.append(el("span", "bill-off", t("disabled")));
+    head.append(el("span", "grow"), el("span", "bill-balance", t("{amount} available", { amount: money(org.balance) })), svg(CHEV_R));
+    head.onclick = () => {
+      selected = open ? null : org.id;
+      draw();
+      box.querySelectorAll(".bill-org")[data.orgs.indexOf(org)].focus(NO_SCROLL);
+    };
+    box.append(head, stats(org));
+    if (open) box.append(orgDetails(org));
+  }
+}
+
+function stats(item) {
+  const totals = el("dl", "bill-stats");
+  const metric = (name, value) => {
+    const part = el("div");
+    part.append(el("dt", "", name), el("dd", "", value));
+    totals.append(part);
+  };
+  metric(t("Calls"), count(item.calls));
+  metric(t("Input tokens"), count(item.input));
+  metric(t("Output tokens"), count(item.output));
+  metric(t("Charged"), money(item.spent));
+  return totals;
+}
+
+function orgDetails(org) {
+  const panel = el("div", "bill-details"), actions = el("div", "bill-bar");
+  const own = (x) => x.orgID === org.id;
+  const keys = data.keys.filter(own);
+  const keyNames = new Map(keys.map((k) => [k.id, k.name + " · " + k.masked]));
+  const pending = el("span", "grow", t("{amount} reserved", { amount: money(org.held) }));
+  if (Number(org.debt) > 0) pending.append(el("span", "bill-off", " · " + t("{amount} outstanding", { amount: money(org.debt) })));
+  actions.append(pending, button(t("Edit"), "bill-edit-org", () => orgEditor(org)),
+    button(t("Add funds"), "bill-credit", () => creditEditor(org)), button(t("Create key"), "bill-issue", () => keyEditor(org)));
+  panel.append(actions, el("p", "bill-note", t("Chat Completions, Responses and Messages support stateless text and client-side functions over HTTP. Subscription accounts are excluded. Input includes cached tokens.")));
+  for (const key of keys) {
+    const row = el("div", "row bill-key" + (key.off ? " off" : ""));
+    row.append(el("span", "name own-name", key.name), el("code", "", key.masked), el("span", "grow"));
+    if (key.off) row.append(el("span", "bill-off", t("disabled")));
+    row.append(button(key.off ? t("Enable") : t("Disable"), "", async (ev) => {
+      const b = ev.currentTarget;
+      b.disabled = true;
+      try { await change("key-state", { id: key.id, off: !key.off }); }
+      catch (err) { statusTErr(err); }
+      finally { b.disabled = false; }
+    }));
+    panel.append(row, stats(key));
+  }
+  const admin = el("div", "bill-bar bill-admin");
+  admin.append(el("b", "", t("Organization administrator")), el("span", "grow"),
+    button(org.adminEnabled ? t("Rotate token") : t("Issue token"), "bill-admin-rotate", () => adminEditor(org, false)));
+  if (org.adminEnabled) admin.append(button(t("Revoke"), "bill-admin-revoke", () => adminEditor(org, true)));
+  panel.append(admin, el("p", "bill-note", t("The administrator signs in here to manage this organization's API keys and view usage and transactions.")), portalAddress());
+  const holds = data.holds.filter(own), entries = data.entries.filter(own);
+  if (holds.length) panel.append(el("h4", "bill-caption", t("Reserved funds")),
+    el("p", "bill-note", t("If usage is missing, funds stay reserved. After 24 hours, verify the token counts and settle manually.")));
+  for (const entry of holds) panel.append(transaction(entry, keyNames, org));
+  // The snapshot's recent transactions are shared across organizations.
+  // A full page can have none of this one's, even with years of history.
+  if (entries.length || data.entries.length === 100) {
+    panel.append(el("h4", "bill-caption", t("Recent transactions")));
+    const recent = entries.slice(0, 5);
+    for (const entry of recent) panel.append(transaction(entry, keyNames, org));
+    if (entries.length > recent.length || data.entries.length === 100) {
+      panel.append(historyButton(org, keyNames, recent.at(-1)?.id));
+    }
+  }
+  return panel;
+}
+
+function historyButton(org, keyNames, beforeID) {
+  const more = button(t("Load more"), "bill-more", async () => {
+    more.disabled = true;
+    const query = new URLSearchParams({ orgID: org.id });
+    if (beforeID) query.set("beforeID", beforeID);
+    try {
+      const page = await api("billing/history?" + query);
+      if (!more.isConnected) return;
+      ledgerCurrency(page, data.currency);
+      const { entries } = page;
+      // Replace the button itself. Moving the clicked button below the
+      // new rows would make the page's click guard scroll past them.
+      const next = entries.length < 100 ? el("p", "bill-end", t("No earlier transactions"))
+        : historyButton(org, keyNames, entries.at(-1).id);
+      more.replaceWith(...entries.map((e) => transaction(e, keyNames, org)), next);
+    } catch (err) {
+      statusTErr(err);
+    } finally {
+      more.disabled = false;
+    }
+  });
+  return more;
+}
+
+function transaction(e, keyNames, org) {
+  const row = el("div", "row bill-entry"), who = el("div", "who");
+  const credit = e.kind === "credit", hold = e.kind === "hold";
+  const line = [new Date(e.at).toLocaleString(intlLang()), keyNames.get(e.keyID), e.note];
+  if (e.kind === "charge") line.push(t("{i} in · {o} out", { i: count(e.input), o: count(e.output) }));
+  who.append(el("div", "name", credit ? t("Funds added") : e.model), el("div", "sub", line.filter(Boolean).join(" · ")));
+  if (e.inputRate && e.outputRate) who.append(el("div", "sub", t("Per 1M tokens · {i} in · {o} out · model ×{m} · organization ×{g}", {
+    i: money(e.inputRate), o: money(e.outputRate), m: e.modelFactor, g: e.orgFactor,
+  })));
+  // The X-Magpie-Billing-ID identifies both the hold and the settled charge.
+  if (!credit) who.append(el("code", "sub", e.id));
+  row.append(who, el("span", credit ? "bill-plus" : "", (credit ? "+" : hold ? "" : "−") + money(e.amount)));
+  if (hold && Date.now() - Date.parse(e.at) >= 86400000) row.append(button(t("Resolve"), "bill-resolve", () => resolveEditor(org, e)));
+  return row;
+}
+
+// Keep decimals as text all the way to the server. A comma from a
+// decimal keyboard is accepted too. No rounding or exponent notation.
+function decimal(control, digits = 6) {
+  const value = control.value.trim().replace(",", ".").replace(/^\./, "0.");
+  if (!/^\d+(\.\d+)?$/.test(value) || (value.split(".")[1]?.length || 0) > digits || !/[1-9]/.test(value)) {
+    control.focus(NO_SCROLL);
+    throw new Error(t("Enter a positive number with up to {n} decimal places", { n: digits }));
+  }
+  return value;
+}
+
+function editor(title, action, label, prepare) {
+  const { currency } = data;
+  const ed = el("div", "editor bill-edit"), bar = el("div", "bar"), err = el("p", "lib-confirm bill-err");
+  err.setAttribute("role", "alert");
+  err.hidden = true;
+  ed.append(el("div", "ehead", el("b", "", title)));
+  const add = (name, title, initial, mode, hint) => {
+    const i = input(initial, "");
+    i.name = name;
+    if (mode) i.inputMode = mode;
+    i.maxLength = name === "model" ? 512 : name === "note" ? 256 : 100;
+    i.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && !e.isComposing) save.click();
+    };
+    ed.append(...field(title, i, hint));
+    return i;
+  };
+  const submit = prepare(ed, add);
+  const cancel = button(t("Cancel"), "", cancelAsk);
+  const save = button(label, "primary", async () => {
+    if (save.disabled || writing) return;
+    save.disabled = true;
+    err.hidden = true;
+    try {
+      ledgerCurrency(data, currency);
+      const body = await submit();
+      if (!body || confirmAsk !== ed) return;
+      // A refresh during confirmation must never change the unit of a
+      // price or a credit. The server checks it again at write time.
+      ledgerCurrency(data, currency);
+      if (action === "credit" || action === "price") body.currency = currency;
+      cancel.disabled = true;
+      // Closing during issuance would lose the only copy of the secret.
+      if (action === "key" || action === "admin-rotate") ed.back = () => { confirmAsk = ed; };
+      const out = await change(action, body);
+      if (confirmAsk !== ed) return;
+      if (out.secret) showSecret(out, action === "admin-rotate" ? title : "");
+      else { closeConfirmAsk(); status(t("Saved"), "ok", 1500); }
+    } catch (e) {
+      if (confirmAsk !== ed) return statusTErr(e);
+      err.textContent = t(e.message);
+      err.hidden = false;
+    } finally {
+      ed.back = null;
+      cancel.disabled = save.disabled = false;
+    }
+  });
+  bar.append(el("span", "grow"), cancel, save);
+  ed.append(err, bar);
+  confirmAsk = ed;
+  openModal(ed);
+  ed.querySelector("input:not([readonly])")?.focus(NO_SCROLL);
+}
+
+function orgEditor(org) {
+  editor(org ? t("Edit organization") : t("Add organization"), "org", org ? t("Save") : t("Create"), (ed, add) => {
+    const name = add("name", t("Name"), org?.name);
+    const factor = add("factor", t("Cost factor"), org?.factor || "1", "decimal", factorHint());
+    const [label, off] = tick(t("Disable this organization's portal and API keys"), !!org?.off);
+    if (org) ed.append(label);
+    return () => ({ id: org?.id, name: name.value.trim(), factor: decimal(factor, 4), off: off.checked });
+  });
+}
+
+const factorHint = () => t("The model and organization factors multiply. Use 1 for the base price.");
+const priceHint = () => t("Prices in {currency} per million tokens apply to all organizations. Only enabled models with an exact matching ID are available to these keys.", { currency: data.currency });
+
+function priceEditor(price) {
+  editor(price ? t("Edit price") : t("Add price"), "price", t("Save"), (ed, add) => {
+    const model = add("model", t("Model id"), price?.model, "", priceHint());
+    model.readOnly = !!price;
+    const options = providers && !price ? gatewayModels().filter((m) => !m.provider?.account && !decideEntry(m)) : [];
+    if (options.length) {
+      const pick = button(t("Models"), "bill-pick", () => {
+        openProtoMenu(pick, options.map((m) => ({ v: m.id, name: m.id, literalName: true, note: "" })),
+          model.value, (id) => { model.value = id; }, "Model id", "sess-menu", "right", false, "Find a model…");
+      });
+      const group = el("div", "bill-model");
+      model.replaceWith(group);
+      group.append(model, pick);
+    }
+    const incoming = add("input", t("Input"), price?.input, "decimal");
+    const outgoing = add("output", t("Output"), price?.output, "decimal");
+    const factor = add("factor", t("Cost factor"), price?.factor || "1", "decimal", factorHint());
+    const [label, off] = tick(t("Disable this model for organization keys"), !!price?.off);
+    ed.append(label);
+    return () => {
+      const id = model.value.trim();
+      if (!price && data.prices.some((p) => p.model === id)) throw new Error(t("This model already has a price. Edit it in the list."));
+      return { model: id, input: decimal(incoming), output: decimal(outgoing), factor: decimal(factor, 4), off: off.checked };
+    };
+  });
+}
+
+function creditEditor(org) {
+  // A new identifier per form, not per submission. A retry after a lost
+  // response must not apply the same credit twice.
+  const requestID = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join("");
+  editor(t("Add funds") + " · " + org.name, "credit", t("Add funds"), (ed, add) => {
+    const amount = add("amount", t("Amount ({currency})", { currency: data.currency }), "", "decimal");
+    const note = add("note", t("Note (optional)"));
+    return async () => {
+      const body = { orgID: org.id, amount: decimal(amount), requestID, note: note.value.trim() };
+      const question = t("Add {amount} to {name}?", { amount: money(body.amount), name: org.name });
+      if (await confirmAction(question, t("This credit applies immediately and covers any outstanding charges first."), t("Add funds"))) return body;
+    };
+  });
+}
+
+function keyEditor(org) {
+  editor(t("Create key") + " · " + org.name, "key", t("Create"), (_, add) => {
+    const name = add("name", t("Name"));
+    return () => ({ orgID: org.id, name: name.value.trim() });
+  });
+}
+
+// Use the configured gateway, including a public proxy's path prefix.
+// The operator's page may be on a different port and has a private URL.
+function portalAddress() {
+  const g = providers.gateway, url = (g.publicURL || g.url) + "/organization/";
+  const row = el("div", "bill-portal");
+  row.append(el("code", "", url), copyBtn(url, t("Organization portal")));
+  return row;
+}
+
+function adminEditor(org, revoke) {
+  const label = revoke ? t("Revoke") : org.adminEnabled ? t("Rotate token") : t("Issue token");
+  editor(t("Organization administrator") + " · " + org.name, revoke ? "admin-revoke" : "admin-rotate", label, (ed) => {
+    ed.append(el("p", "lib-confirm", revoke
+      ? t("Revoke access to the organization portal immediately? The organization's API keys stay unchanged.")
+      : t("This token grants access to the organization's portal. Any previous sign-in token stops working immediately.")));
+    return () => ({ orgID: org.id });
+  });
+}
+
+function showSecret({ key, secret }, adminTitle) {
+  const ed = el("div", "editor bill-edit"), bar = el("div", "bar");
+  const value = el("div", "bill-secret");
+  value.append(el("code", "", secret), copyBtn(secret, adminTitle ? t("Sign-in token") : t("API key")));
+  bar.append(el("span", "grow"), button(t("Done"), "primary", cancelAsk));
+  ed.append(el("div", "ehead", el("b", "own-name", adminTitle || key.name)),
+    el("p", "lib-confirm", adminTitle
+      ? t("Copy this sign-in token now. It appears only once. Share it securely with the organization administrator.")
+      : t("Copy this key now. You won't be able to see it again.")), value);
+  if (adminTitle) {
+    ed.append(el("p", "lib-confirm", t("Organization portal")), portalAddress());
+    if (!providers.gateway.publicURL) ed.append(el("p", "lib-confirm", t("For remote access, use your public HTTPS gateway address with /organization/.")));
+  }
+  ed.append(bar);
+  confirmAsk = ed;
+  openModal(ed);
+}
+
+function resolveEditor(org, hold) {
+  editor(t("Resolve") + " · " + org.name, "resolve", t("Resolve"), (ed, add) => {
+    const hint = t("Enter the actual token counts. Enter 0 in both fields to release the reservation without charging.");
+    ed.append(el("p", "lib-confirm", [hold.model, money(hold.amount), stamp(hold.at), hold.id].join(" · ")), el("p", "lib-confirm", hint));
+    const i = add("input", t("Input tokens"), "", "numeric"), o = add("output", t("Output tokens"), "", "numeric");
+    return async () => {
+      const values = [i.value.trim(), o.value.trim()];
+      if (values.some((n) => !/^\d+$/.test(n) || !Number.isSafeInteger(Number(n)))) throw new Error(t("Enter whole token counts of zero or more"));
+      const [input, output] = values.map(Number);
+      if (await confirmAction(org.name + " · " + hold.model, t("{i} in · {o} out", { i: count(input), o: count(output) }), t("Resolve"))) {
+        return { id: hold.id, input, output };
+      }
+    };
+  });
+}

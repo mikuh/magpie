@@ -970,14 +970,41 @@ group's accounts changes every key that names it; an account signed out
 since matches nothing, and a group a key names can't be removed. Groups
 are backed up and synced with the gateway keys.
 
+**Prepaid organization keys** have a separate ledger. In Gateway →
+Organization billing, set the input and output prices per million tokens
+for each model or group. New ledgers use Chinese yuan (CNY). Existing USD
+ledgers keep their original currency. Create an organization, add funds and issue one
+key per application. Each call reserves money from the shared balance
+before contacting a provider. Insufficient funds return HTTP 402. Usage
+and charges appear under both the organization and the key.
+
+Issue a portal token in that organization's panel to let its administrator
+create and disable keys, review credits and usage, and export CSV statements
+at `/organization/` on the **gateway** port. Give customers the HTTPS gateway
+address and their token separately. The platform web login is private.
+
+By default the ledger uses SQLite. To share a PostgreSQL ledger, set
+`MAGPIE_BILLING_DATABASE_URL_FILE` to a protected file containing the
+PostgreSQL connection URL, or set `MAGPIE_BILLING_DATABASE_URL` directly.
+Set exactly one on every gateway and management process. A broken setting
+blocks billing. To import an existing SQLite ledger, stop all writers,
+back up the file and run `magpie billing migrate` with the original config
+directory and an empty PostgreSQL target. Verify the totals before cutover.
+
+For a dedicated service, set `MAGPIE_BILLING_ONLY=1` on the gateway
+process and restart it. Only organization keys can then run inference,
+including on loopback. See [organization billing](subsystems/organization-billing.md)
+for supported protocols, pricing and recovery.
+
 While LAN sharing is enabled, or `MAGPIE_ADDR` puts the gateway on the
 network (a host other than loopback or `localhost`: `0.0.0.0` in the Docker
 image, a server's address), remote requests require an enabled gateway key
 sent as Bearer, `x-api-key`, `x-goog-api-key` or `?key=`; one without gets
 401. A request is remote when its peer isn't loopback, which includes
 Docker's port publishing (the peer is the bridge, not the host's loopback)
-and a WSL distro under NAT. Loopback remains permissive: any token works,
-including a stale or disabled gateway key. Only a valid, enabled key is
+and a WSL distro under NAT. By default, loopback accepts ordinary tokens,
+including a stale or disabled personal gateway key. Organization keys
+always require authentication. Only a valid, enabled key is
 attributed to its named identity. Neither shared nor on the network, a
 remote request is refused (403). A `MAGPIE_ADDR` pinned to one interface's
 address asks a key even of this computer's agents calling that address;
@@ -1223,7 +1250,7 @@ CLI key management, or the Settings and key-list pages from opening.
 If settings are read-only, changing the default key fails without changing
 it: make `settings.json` writable and retry so older versions cannot keep
 accepting its old credential. Independent named keys remain manageable.
-Gateway credentials stay in `~/.config/magpie/caller-keys.json` (XDG-aware,
+Personal gateway credentials stay in `~/.config/magpie/caller-keys.json` (XDG-aware,
 mode `0600`), never in usage records or list responses.
 
 Baidu Qianfan's [Token Plans](https://cloud.baidu.com/doc/qianfan/s/Dmrabu8b6)
@@ -4499,6 +4526,7 @@ application:
     - /me
     - /deepseek-chat
     - /join
+    - /organization
     - /magpie-ca.crt
 services:
   magpie:
@@ -5143,6 +5171,10 @@ What you set:
 - `plugins.json`, `plugins/` — the plugins added, and their packages
 - `plugins.yml` — which built-in plugins are on, and each one's config
 - `caller-keys.json` — the gateway keys you made for other callers (0600)
+- `billing.db` — local organization balances, key and admin token digests,
+  prices and transactions (0600). Back up the billing database separately
+  from settings. When using PostgreSQL the ledger lives in the
+  `magpie_billing` schema. The local file is no longer updated.
 
 Accounts and sign-ins:
 

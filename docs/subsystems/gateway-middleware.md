@@ -21,6 +21,11 @@ plugins.json is the source of truth for which middleware is installed and on, in
 
 ## Runtime path
 
+[Organization requests](organization-billing.md) enter the same synchronous
+chain through `serveWithMiddleware` after reservation. They skip the personal
+session and asynchronous recall steps of `serveAgent`. A middleware rejection
+before routing releases the hold.
+
 1. `serveAgent` establishes the [gateway session identity and optional recording](gateway-sessions.md), runs any [asynchronous request hooks](gateway-request-hooks.md) through Bun, then calls `Begin` on each registered `gwmw.Agent` (the JS chain's is `middleware.Begin`) with the request's protocol, model, stream flag, path, agent and caller. With no middleware it calls `serve` directly.
    `ctx.agent` is `agentOf(r)`, the client that sent this request (`magpie` for one another magpie passed on). `ctx.caller` (`gwmw.Caller`) is `{agent, name, via}`, the agent the request came from as the gateway records it (`callerFrom`), through any magpies that passed it on: `pluginCaller` in [`plugin_caller.go`](../../internal/gateway/plugin_caller.go), the one value behind a plugin fetch's `x-magpie-caller-*` headers and `chat.headers`' `input.caller` ([Provider plugins](provider-plugins.md)). `via` is the chain of computers, the agent's first, `[]` for an agent here; `caller` is absent only when the gateway knows no agent (an unknown client is `other`). So a middleware can `ctx.reject(403, …)` an agent in `onRequest` before any provider is picked, the same whether it asked here or several hops away (@febsincos on X; `TestMiddlewareToldTheCaller`).
 2. `Run.Request` passes the agent's body, in its own API, to each `onRequest` in turn. An object returned is the body the next middleware and the gateway get; `undefined` keeps the bytes as they were. `ctx.reject(status, message)` stops the chain, and the agent gets that error in its API's shape (`writeError`).

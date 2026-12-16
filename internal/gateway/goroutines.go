@@ -64,7 +64,7 @@ func goroutinesRefused(r *http.Request) string {
 // loopback Host.
 func (s *Server) dumpFirst(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == GoroutinesPath && goroutinesRefused(r) == "" {
+		if r.Method == http.MethodGet && r.URL.Path == GoroutinesPath && !billingOnly() && orgSecret(r) == "" && !organizationCaller(r) && goroutinesRefused(r) == "" {
 			s.goroutineDump(w, r)
 			return
 		}

@@ -28,7 +28,7 @@ import (
 
 // The gateway accepts named caller keys locally and, while shared or on the
 // network, remotely. Loopback clients may still use any token, including a
-// stale named key.
+// stale named key, except organization keys (organization.go).
 
 // listenAddr is where the gateway listens: every interface while it is
 // shared, on its port, else its address. A host MAGPIE_ADDR names itself
@@ -673,7 +673,7 @@ func (s *Server) listenOnceFreed(addr string) (net.Listener, error) {
 // loopback, and a proxy's or tunnel's on loopback — needs an enabled gateway
 // key, and is answered at all only while the gateway is shared or listens on
 // the network (OnNetwork). Loopback clients may still use any token,
-// including a stale named key.
+// including a stale named key, except organization keys.
 func lanGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// with mTLS on, another machine's request needs magpie's client
@@ -720,6 +720,12 @@ func lanGuard(next http.Handler) http.Handler {
 				return
 			}
 			http.Error(w, "magpie isn't shared on the local network", http.StatusForbidden)
+			return
+		}
+		// The organization portal uses only its own admin credential, even
+		// on loopback. Keep its requests out of gateway auth and CORS.
+		if r.URL.Path == "/organization" || strings.HasPrefix(r.URL.Path, "/organization/") {
+			serveOrganizationPortal(w, r)
 			return
 		}
 		// a browser's preflight carries no key, and CORS forbids putting
@@ -868,7 +874,7 @@ func rebound(r *http.Request) bool {
 	if !fromBrowser(r) || ownHost(r.Host) {
 		return false
 	}
-	return !slices.ContainsFunc(callerKeys(r), func(k string) bool { _, ok := access.Authenticate(k); return ok })
+	return !slices.ContainsFunc(callerKeys(r), enabledClientKey)
 }
 
 // fromBrowser: the request carries what a browser puts on every request
@@ -911,7 +917,7 @@ func ownHost(host string) bool {
 // callerGuard also covers embedded handlers used by the web app and tests.
 func callerGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if access.Caller(r.Context()).KeyID == "" && managedKey(r) && (local(r) || remoteKeyed()) {
+		if access.Caller(r.Context()).KeyID == "" && managedKey(r) && (local(r) || remoteKeyed() || orgSecret(r) != "") {
 			var ok bool
 			r, ok = identifyCaller(w, r)
 			if !ok {
@@ -926,6 +932,11 @@ func identifyCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool
 	var who access.Identity
 	ok := false
 	var refused *access.Refused
+	// An organization credential never falls back to loopback or a
+	// personal key, even if the client sends both.
+	if secret := orgSecret(r); secret != "" {
+		return identifyOrganization(w, r, secret)
+	}
 	for _, k := range callerKeys(r) {
 		var err error
 		if who, err = access.Check(k); err == nil {
@@ -1100,6 +1111,11 @@ func refusedKey(key string) string {
 // loopback, wasn't passed on by a proxy or tunnel running here, and didn't
 // come through `magpie web`'s page port (viaPagePort).
 func local(r *http.Request) bool {
+	// Organization callers remain external even on loopback, including
+	// after identifyOrganization has stripped proxy headers.
+	if organizationCaller(r) {
+		return false
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return false

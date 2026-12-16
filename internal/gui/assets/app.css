@@ -3081,6 +3081,41 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .gw-url code { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .gw-url .copy { flex: none; }
 .gw-url-none { grid-column: 2; padding: 4px 0 2px; font-size: 11.5px; color: var(--muted); }
+/* The gateway's prepaid balances and charges keep all six decimals
+   when needed. Narrow windows wrap the metrics in pairs. */
+#billing { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+#billing .bill-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 10px 11px; }
+#billing .bill-bar .grow { min-width: 0; font-size: 11.5px; color: var(--muted); }
+#billing .bill-details .bill-bar .grow { flex: 1 1 120px; }
+#billing .bill-note { color: var(--muted); font-size: 12px; margin: 0; padding: 0 12px 10px; line-height: 1.5; }
+#billing > .bill-note:first-child { padding-top: 10px; }
+#billing .row { flex-wrap: wrap; gap: 5px 8px; padding: 9px 11px; }
+#billing .row .name, #billing .row .sub { white-space: normal; overflow-wrap: anywhere; }
+#billing .bill-org, #billing .bill-price, #billing .bill-key, #billing .bill-entry, #billing .bill-caption, #billing .bill-admin { border-top: 1px solid var(--line-2); }
+#billing .bill-org { width: 100%; text-align: start; }
+#billing .bill-org:hover { background: var(--card-2); }
+#billing .bill-org:focus-visible { outline-offset: -3px; }
+#billing .bill-org[aria-expanded=true] svg { transform: rotate(90deg); }
+#billing .bill-balance { font-weight: calc(550 + var(--ui-shift, 0)); }
+#billing .bill-factor, #billing .bill-key code { color: var(--muted); font-size: 11px; }
+#billing .bill-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px; padding: 0 12px 10px; margin: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#billing dt { color: var(--muted); font-size: 11px; }
+#billing dd { margin: 2px 0 0; }
+#billing .bill-details { background: var(--card-2); padding: 0 8px; }
+#billing .bill-details .bill-admin .grow { flex-basis: 0; }
+#billing .bill-portal { padding: 0 12px 10px; }
+#billing .bill-admin b, #billing .bill-caption { font-size: 12px; font-weight: calc(550 + var(--ui-shift, 0)); }
+#billing .bill-caption { margin: 0; padding: 10px 11px 6px; }
+#billing .bill-entry { font-size: 12px; }
+#billing .bill-more, #billing .bill-end { margin: 6px 4px 10px; }
+#billing .bill-end { padding: 0 7px; font-size: 11.5px; color: var(--muted); }
+#billing .bill-plus { color: var(--green); }
+#billing .bill-off, #billing .bill-err, .bill-edit .bill-err { color: var(--red); }
+.bill-edit > .ehead b, .bill-edit .lib-confirm { overflow-wrap: anywhere; }
+.bill-edit .ebody > label.tick, .bill-edit .bill-secret, .bill-edit .bill-portal { grid-column: 1 / -1; }
+.bill-edit .bill-model, .bill-edit .bill-secret, .bill-portal { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bill-edit .bill-model input { min-width: 0; }
+.bill-edit .bill-secret code, .bill-portal code { overflow-wrap: anywhere; font-size: 12px; user-select: all; -webkit-user-select: all; }
 /* a gateway key: the copy right beside the masked key, the rest under
    its … (the owner: a copy out in the row's middle looked lost) */
 .gw-keys .acc > .plan + .copy { margin-left: -5px; }

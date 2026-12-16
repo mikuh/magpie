@@ -268,6 +268,7 @@ Find them under Plugins › Discover › Gateway middleware. See [Gateway middle
 
 | | |
 | :-- | :-- |
+| **[Organization billing](docs/subsystems/organization-billing.md)** | Set model rates and fund organizations in CNY with SQLite or PostgreSQL. Organization admins can issue keys and export statements at `/organization/`. Set `MAGPIE_BILLING_ONLY=1` to require prepaid keys for inference |
 | **Local network** | Turn on *Share on local network* and give each client a named gateway key with its own daily, weekly or monthly token and cost limit |
 | **[Remote magpie](https://usemagpie.ai/docs/remote)** | A laptop uses the providers, accounts and groups of the magpie on your desktop, and still wires its own agents |
 | **[Docker](https://usemagpie.ai/docs/docker)** | Run `ghcr.io/yetone/magpie` on a server or a NAS and manage it from the web UI |

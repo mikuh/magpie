@@ -52,12 +52,18 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, from provide
 	}
 	w, body, hooked := gatewayHooks(w, r, from, body)
 	defer hooked()
+	s.serveWithMiddleware(w, r, from, body, entering, nil)
+}
+
+// Organization calls also pass through the operator's middleware, without
+// looking up personal conversations or recalling the host user's memory.
+func (s *Server) serveWithMiddleware(w http.ResponseWriter, r *http.Request, from provider.Protocol, body, entering []byte, charge *orgCharge) {
 	agents := gwmw.AgentsWanted(middlewareWanted)
 	if len(agents) == 0 {
 		if !bytes.Equal(body, entering) {
 			r = dropAsSent(r)
 		}
-		s.serve(w, r, from, body)
+		s.serveTurn(w, r, from, body, charge)
 		return
 	}
 	info := gwmw.Info{Protocol: string(from), Model: modelOf(body), Stream: streamOf(body), Path: r.URL.Path, Agent: agentOf(r), Caller: pluginCaller(r.Context())}
@@ -96,7 +102,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, from provide
 		// a middleware changes it on each try too (onProvider)
 		r = dropAsSent(r)
 	}
-	s.serve(w, r, from, body)
+	s.serveTurn(w, r, from, body, charge)
 }
 
 type triedKey struct{}

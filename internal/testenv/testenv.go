@@ -163,6 +163,10 @@ func Isolate() (string, error) {
 			return "", err
 		}
 	}
+	// A local Go test must never touch the operator's prepaid ledger.
+	os.Unsetenv("MAGPIE_BILLING_DATABASE_URL")
+	os.Unsetenv("MAGPIE_BILLING_DATABASE_URL_FILE")
+	os.Unsetenv("MAGPIE_BILLING_ONLY")
 	ClearProxy()
 	if err := dropWindowsPath(); err != nil {
 		return "", err

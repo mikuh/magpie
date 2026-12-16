@@ -1,0 +1,226 @@
+# Organization billing
+
+An organization owns one prepaid balance. Each of its keys belongs to that
+organization for its lifetime. An administrator credits the balance and sets
+prices. The gateway authenticates the key, reserves funds, and settles the
+final response. The [operator guide](../organization-billing.zh-CN.md)
+covers setup and migration in Chinese.
+
+## Source of truth
+
+[`withLedger`](../../internal/billing/store.go) selects the billing store.
+Every gateway and platform administrator must use the same ledger. Both
+stores commit changes to the totals and their ledger entry together. No
+transaction spans inference. Settings sync and usage-log retention never
+copy, reset or reprice the ledger.
+
+| Table | Authoritative values |
+| --- | --- |
+| `ledger_currency` | Currency marker. SQLite version 1 predates the marker and means USD. PostgreSQL records its own schema version here |
+| `orgs` | Name, enabled state, factor, cumulative funding, charged amount and current holds |
+| `keys` | Immutable organization ID, name, SHA-256 digest, masked suffix, enabled state and lifetime charged calls, tokens and spending |
+| `org_admins` | At most one sign-in token digest per organization. SQLite creates this table on the first grant |
+| `prices` | Exact public model or routing group ID, enabled state, input and output rates, model factor |
+| `ledger` | Credit receipts, holds and their terminal states, key, product, counts and price snapshot |
+
+With neither PostgreSQL variable set, SQLite uses `billing.db` in
+[`appdir.Config()`](../../internal/appdir/appdir.go) on local disk. The first
+organization or price write creates the file. A missing file gives an empty
+overview and authenticates no key. Writers queue in each process. Immediate
+transactions serialize them across processes, with foreign keys, strict
+integer columns and full synchronization.
+
+Setting either `MAGPIE_BILLING_DATABASE_URL_FILE` (preferred) or
+`MAGPIE_BILLING_DATABASE_URL` selects [PostgreSQL](../../internal/billing/postgres.go).
+An empty value, both variables, unreadable file, invalid schema or database
+outage blocks billing. There is no fallback. Use a dedicated database and
+verified TLS for remote connections. First use requires database `CREATE`
+to install the [schema](../../internal/billing/postgres.sql) under
+`magpie_billing`. A transaction advisory lock serializes installation.
+An existing schema is never rebuilt implicitly.
+
+Each process uses a bounded pgx pool. Reads use a repeatable read snapshot.
+Writes use read committed isolation. A conditional update rechecks funds
+under the organization row lock. Settlement locks the ledger row before
+checking its state. A unique receipt ID prevents two writers from applying
+the same credit. Different organizations can update concurrently.
+
+## Platform administration
+
+The Gateway page loads [billing.js](../../internal/gui/assets/plugins/gateway/billing.js)
+on demand from [client.js](../../internal/gui/assets/plugins/gateway/client.js).
+The desktop handler and authenticated web page register
+[`billingRoutes`](../../internal/gui/org_billing.go). The gateway management
+API and customer endpoints do not expose these handlers. Never distribute
+the web sign-in link or use the admin port as a public dashboard.
+
+| HTTP route | Contract |
+| --- | --- |
+| GET `/api/billing` | Backend (`sqlite` or `postgres`), currency, organizations with `adminEnabled`, keys, prices, open holds and the newest 100 posted credits and charges |
+| GET `/api/billing/history?orgID=…&beforeID=…` | Up to 100 posted entries for one organization. Omit the cursor initially, then use the last entry ID. A cursor from another organization is rejected |
+| POST `/api/billing/org` | Create with `name, factor`. Include `id, off` to update |
+| POST `/api/billing/admin-rotate` | Issue or replace the portal token for `orgID`. Only this reply contains its secret |
+| POST `/api/billing/admin-revoke` | Revoke portal access for `orgID`. Its inference keys remain unchanged |
+| POST `/api/billing/key` | Issue with `orgID, name`. Only this reply contains the 256-bit secret |
+| POST `/api/billing/key-state` | Toggle a key with `id, off` |
+| POST `/api/billing/price` | Upsert `currency, model, input, output, factor, off` |
+| POST `/api/billing/credit` | Add `amount` in `currency` to `orgID` with unique `requestID` and optional `note`. Replaying the same receipt is safe. Changing its payload returns 409 |
+| POST `/api/billing/resolve` | Supply `id, input, output` for a hold at least 24 hours old after verifying the call has ended. Two zero counts release it |
+
+Platform and portal writes use [`DecodeFields`](../../internal/billing/fields.go)
+to accept a single JSON object up to 8 KiB with unique, known, non-null
+fields. Money and factors are positive decimal strings. Token counts are integers.
+[`Snapshot` and `HistoryPage`](../../internal/billing/overview.go) read lifetime
+totals and indexed history. Both include the ledger's `currency` in the same
+transaction as the amounts. Price and credit forms echo the original code.
+An omitted or unknown currency returns 400. A recognized code that differs
+from the ledger returns 409, including on a replay. Organizations aggregate
+their keys, including disabled ones. Keys store no cleartext secret. Replace one by issuing a new
+key, switching clients and disabling the old one.
+
+## Organization portal
+
+The gateway serves this page directly. In a shared deployment, the web
+port forwards the same [client path](../../internal/gateway/oneport.go)
+to the gateway as a remote request, even from loopback.
+
+[`lanGuard`](../../internal/gateway/lan.go) dispatches `/organization/`
+on the gateway after the network, address and sharing checks, before
+gateway key checks and CORS. [`serveOrganizationPortal`](../../internal/gateway/organization_portal.go)
+serves only the embedded login page and assets without credentials.
+The [page](../../internal/gateway/organization_portal/portal.js) holds the
+token in memory and makes same-origin requests without cookies. Each API
+request requires `Authorization: Bearer <organization admin token>`, even
+on loopback. Inference keys cannot log in. The `sk-magpie-org-admin-`
+token cannot authorize inference.
+
+[`withAdmin`](../../internal/billing/admin.go) derives the organization
+from the SHA-256 digest inside the operation's transaction. Disabling the
+organization blocks both the portal and inference. Rotation invalidates
+the previous token. A portal key write on PostgreSQL holds a shared lock on both
+the credential and organization rows until commit. All queries and edits
+are scoped to this organization. Only the platform can change prices,
+funds, factors, portal tokens or open holds.
+
+| Route under `/organization/api/` | Contract |
+| --- | --- |
+| GET `overview` | One organization, its currency, all its keys and lifetime totals |
+| POST `key` | JSON `name`. Returns the key and its secret once |
+| POST `key-state` | JSON `id, off`. A key outside this organization returns 404 |
+| GET `history` | Up to 100 posted entries, newest first. Use the last ID as `beforeID` when `more` is true. Totals cover the full filter |
+| GET `export.csv` | All matching entries without a cursor. Over 50,000 returns 413 before writing the CSV |
+
+[`AdminReport`](../../internal/billing/report.go) accepts optional `kind`
+(`charge` or `credit`), `keyID` for charges, and inclusive `from` and `to`
+posting dates (`YYYY-MM-DD`, UTC+8). Cursors must match the same scope and
+filters. Credit notes are visible to customers. The operator's `requestID`
+is withheld. CSV timestamps use UTC+8. The exporter prefixes formula-like
+key names, model IDs and notes with an apostrophe.
+
+## Request and settlement
+
+1. [`identifyCaller`](../../internal/gateway/lan.go) recognizes
+   `sk-magpie-org-` credentials before ordinary keys. Invalid or disabled
+   organization credentials fail even on loopback. The
+   [identity](../../internal/access/access.go) carries the organization
+   and key IDs. The credential, client session and local agent overrides
+   are removed. Origin, address and network sharing guards still apply.
+2. [`organizationGuard`](../../internal/gateway/organization.go) permits
+   only the priced model list and HTTP Chat Completions, Messages and
+   Responses, with or without the `/v1` prefix. New routes default to
+   denied. The list reports the enabled price schedule. Normal routing
+   still determines availability. `organizationBody` limits calls to a
+   single stateless text completion, inline history and client-side
+   functions. It normalizes JSON, requests Chat stream usage and applies
+   the output limit, default 4,096. Decoded bodies are limited to 16 MiB.
+3. [`Reserve`](../../internal/billing/ledger.go) rechecks the key and
+   organization and snapshots the requested product's rates and both
+   factors in the same transaction that tests available funds. It uses
+   the normalized body byte count as a conservative input token estimate
+   and the maximum output token count. The gateway skips automatic
+   thinking-room increases and retries that raise the token floor. It
+   checks the reserved limit again after applying per-attempt overrides.
+   Unpriced products return 403.
+   Insufficient funds return 402 before any provider is called.
+4. [`serveWithMiddleware`](../../internal/gateway/middleware.go) runs the
+   operator's synchronous middleware without personal conversation
+   recording, previous response lookup or recall hooks.
+   [`accountAllowed`](../../internal/gateway/key_models.go) filters
+   subscription accounts, including fallback candidates. Use providers
+   configured with API keys. Operators control the middleware, model
+   routing, diagnostics and archives. The billing database has no prompt
+   or reply bodies.
+5. [`serveTurn`](../../internal/gateway/gateway.go) passes only the final
+   client call to `orgCharge`. A fallback or group member uses the original
+   product's price. Gateway side calls and failed attempts have no
+   independent customer charge. The gateway's [`Usage.billed`](../../internal/gateway/ir.go)
+   excludes plugin estimates and includes deferred counts. Input includes
+   cache reads and writes once. Output already includes reasoning.
+6. A successful call changes `hold` to `charge` at the frozen price.
+   A rejection before delivery changes it to `released`. Repeating an
+   identical settlement has no effect. Conflicting outcomes are rejected.
+   A timeout before any content releases the hold. A timeout after
+   content passed to the client needs reconciliation. Interrupted
+   responses, absent usage, crashes and failed settlement
+   writes can leave an open hold. The response header
+   `X-Magpie-Billing-ID` identifies it. Reconcile with provider records
+   before resolving it. Open holds never expire automatically.
+
+[`rates.cost`](../../internal/billing/price.go) computes
+`(input × inputRate + output × outputRate) × modelFactor × orgFactor / 1,000,000`
+in the ledger currency. New ledgers charge CNY per million tokens with
+up to six decimals. Factors have up to four decimals. Integer arithmetic
+with a wide intermediate rounds up once to 0.000001 yuan per request.
+Available funds are
+`max(credited − spent − held, 0)`. A provider may add context or generate
+more than reserved. Any excess over cumulative funding is outstanding debt
+and blocks new calls until funded. A later credit first clears debt.
+
+## Compatibility and rollout
+
+New SQLite files use schema version 2 and store a mandatory CNY marker. An old
+binary rejects this version. A missing or invalid marker in version 2
+blocks operations. An existing version 1 file stays in USD at its original
+precision, including open holds and prior credits. The operator can start
+a separate CNY ledger after reconciling the old one. No exchange rate is
+assumed and no historical entry is rewritten. Provider cost estimates
+and personal gateway budgets keep their original denominations.
+
+Selecting PostgreSQL starts or opens a ledger. Import is explicit. Drain
+calls, stop all writers and back up the SQLite file before running
+[`magpie billing migrate`](../../internal/cli/billing_cli.go) with the
+original configuration directory and PostgreSQL destination.
+[`Migrate`](../../internal/billing/migrate.go) holds the SQLite writer
+lock through the PostgreSQL commit and locks destination tables exclusively.
+It rejects a nonempty destination, preserves IDs, digests, currency,
+receipt history, sequence order and open holds, and checks organization
+and key totals against the imported ledger. A mismatch rolls back the
+import. The source remains intact. Verify balances and configure every
+process to use the destination before resuming traffic. Later writes do
+not propagate back to SQLite.
+
+By default existing personal keys, budgets and keyless local callers retain
+their behavior. Existing usage is never billed retroactively. For a dedicated
+deployment, set `MAGPIE_BILLING_ONLY=1` on the serving gateway process and
+restart it. This closes unmetered client routes to ordinary keys and local
+callers. The local GET `/` health probe remains available. Configure the
+administrator's page separately. Before opening access, verify that a
+request through the actual proxy with no key or a personal key fails and
+that zero credit prevents a call.
+
+## Verification
+
+Use the [sandbox HOME and pinned caches](provider-plugins.md#verification)
+for Go tests. For the [PostgreSQL tests](../../internal/billing/postgres_test.go)
+and [migration tests](../../internal/billing/migrate_test.go), set
+`MAGPIE_TEST_POSTGRES_URL` to a disposable local database. Each test
+creates and drops its own random schema. Without this variable, database
+integration tests skip. HTTP tests use local fixtures.
+
+```sh
+go test -race -tags nogui ./internal/billing
+go test -tags nogui -run '^$' -bench '^BenchmarkConcurrentBilling$' -benchtime=1024x -count=3 ./internal/billing
+go test -tags nogui ./internal/gateway ./internal/gui -run 'TestOrganization|TestWebOnePort|TestReadOnlyKeyEveryRoute|TestKeySurfacesEveryRoute'
+go test -tags nogui ./internal/cli -run TestEveryRouteHasACommandOrIsNamed
+node --test internal/gui/tests/gateway-billing.test.cjs internal/gui/tests/organization-portal.test.cjs
+```

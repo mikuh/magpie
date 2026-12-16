@@ -112,7 +112,7 @@ func corsGuard(next http.Handler) http.Handler {
 // called without lanGuard finds it (the web app's embedded calls, tests).
 func keyedCaller(r *http.Request) bool {
 	return access.Caller(r.Context()).KeyID != "" ||
-		slices.ContainsFunc(callerKeys(r), func(k string) bool { _, ok := access.Authenticate(k); return ok })
+		slices.ContainsFunc(callerKeys(r), enabledClientKey)
 }
 
 // foreignPage: origin is an http(s) web page that is neither on this

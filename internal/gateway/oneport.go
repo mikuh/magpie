@@ -38,6 +38,8 @@ var clientPrefixes = []string{
 	ChatPagePath,
 	// and the join page (JoinPagePath), at the same address
 	JoinPagePath,
+	// Organization users sign in with a separate portal token (lanGuard).
+	"/organization",
 	// and magpie's CA (CAPath), which the other computer fetches from the
 	// address it gives its agents
 	CAPath,

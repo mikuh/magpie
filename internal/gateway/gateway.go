@@ -1275,7 +1275,8 @@ func (s *Server) Handler() http.Handler {
 	// agent's Retry-After is bounded on the way out (retryCapped); a
 	// caller the gateway is shared with isn't told how it was routed
 	// (routingUntold)
-	return socketEntry(s.dumpFirst(retryCapped(s.counted(headerLogged(holdCatalog(corsGuard(callerGuard(routingUntold(readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(keptBodyRequests(keyLimited(remoteHeld(agentHeld(s.keySessions(mux, s.keySlots(mux, mux))))))))))))))))))
+	clients := routingUntold(readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(keptBodyRequests(keyLimited(remoteHeld(agentHeld(s.keySessions(mux, s.keySlots(mux, mux))))))))))
+	return socketEntry(s.dumpFirst(retryCapped(s.counted(headerLogged(holdCatalog(corsGuard(callerGuard(organizationGuard(mux, clients)))))))))
 }
 
 // routes are the client APIs, each by its pattern: readOnlyGuard reads
@@ -2910,6 +2911,10 @@ func unsupportedCount(status int, body []byte) bool {
 // handle is the request path of one client API.
 func (s *Server) handle(from provider.Protocol) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if organizationCaller(r) {
+			s.organizationTurn(w, r, from)
+			return
+		}
 		body, ok := s.requestBody(w, r, from)
 		if !ok {
 			return
@@ -3145,6 +3150,10 @@ func estimate(req *Request) int {
 
 // serve routes one parsed-enough request to its provider.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Protocol, body []byte) {
+	s.serveTurn(w, r, from, body, nil)
+}
+
+func (s *Server) serveTurn(w http.ResponseWriter, r *http.Request, from provider.Protocol, body []byte, charge *orgCharge) {
 	start := time.Now()
 	// the agent's request as it came, for the first serve alone: magpie's
 	// own asks in its name go as magpie makes them (plugin_as_sent.go)
@@ -3241,6 +3250,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	var clientResponseID string // only a reply released to the client owns this ID
 	call := Call{Time: start, From: from, Model: unprefixed(modelOf(body)), Agent: who.agent, Via: who.via, Kind: requestCallKind(r.Header, metadata),
 		wire: archiving(r, capture, start, nil), headers: headerLogOf(r.Context())}
+	if charge != nil {
+		// Only this client turn settles the reservation. Retries and
+		// gateway side calls do not each charge the end user.
+		defer func() { charge.record(&call) }()
+	}
 	// an agent compacting its conversation is recorded as the compaction
 	// it is, as Codex's are by their header: Claude Code's compaction is a
 	// call its transcript never records (skipTranscript), so this row is
@@ -5188,7 +5202,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// the room the model has
 		roomless := !namesOutput(from, attemptBody)
 		attemptBody, voidRoomed := s.withVoidRoom(c.p, c.model, from, attemptBody)
-		attemptBody = withThinkingRoom(c.p, c.model, from, attemptBody)
+		if charge == nil {
+			attemptBody = withThinkingRoom(c.p, c.model, from, attemptBody)
+		}
 		if roomFor == c.who()+"|"+c.model {
 			if b, ok := withReplyCap(from, attemptBody, roomCap); ok {
 				attemptBody = b
@@ -5356,6 +5372,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if from == provider.Responses && !quiet && plainFor != c.who()+"|"+c.model && takesEffortUpdates(c.p, c.model) {
 			if b, ok := withEffortUpdates(stuck, c.who(), c.model, sent, attemptBody); ok {
 				attemptBody, updated = b, true
+			}
+		}
+		// The organization reserved the client's output limit. A routing
+		// rule or middleware may lower it, but may not add reasoning room
+		// beyond it, even on a fallback.
+		if charge != nil {
+			if n := bodyOutput(from, attemptBody); n <= 0 || n > charge.limit {
+				if b, ok := withReplyCap(from, attemptBody, charge.limit); ok {
+					attemptBody = b
+				} else {
+					call.Status, call.Error = 400, "cannot enforce the reserved output limit"
+					writeError(w, from, call.Status, call.Error)
+					turnedAway()
+					return
+				}
 			}
 		}
 		window := windowOf(c.p, c.model) // as the route's end reads it
@@ -5830,6 +5861,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			break
 		}
 		if hw.stuck != "" {
+			if charge != nil && hw.passing {
+				charge.interrupted = true
+			}
 			// the vendor said nothing for translatedQuietLongest while the
 			// agent was kept alive (keepQuiet): it is told so, and nobody
 			// else is asked after it has waited that long
@@ -6113,7 +6147,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				continue
 			}
 		}
-		if !floored && !hw.passing && hw.code() == 400 {
+		if charge == nil && !floored && !hw.passing && hw.code() == 400 {
 			// asked for fewer tokens than this provider answers with (#64)
 			if b, ok := withTokenFloor(body, tokenFloor(hw.errBody())); ok {
 				floored, body = true, b
@@ -7132,6 +7166,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 		}
 		if call.Status < 400 && call.Error != "" && r.Context().Err() == nil {
+			if charge != nil {
+				charge.interrupted = true
+			}
 			// the reply had begun, its 200 sent, and broke off (#733:
 			// Cursor's "Unable to reach the model provider" after some of
 			// the text): not an answer. What the agent got stays as it is,

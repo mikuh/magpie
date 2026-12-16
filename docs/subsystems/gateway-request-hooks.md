@@ -1,5 +1,8 @@
 # Asynchronous gateway hooks
 
+[Organization calls](organization-billing.md) omit asynchronous hooks.
+They cannot recall the operator's context or add a turn to it through these hooks.
+
 Opt-in Bun hooks add external context before routing and observe completed replies.
 The gateway makes one model request per client request. Tool declarations, tool
 execution and subsequent inference rounds belong to the client.

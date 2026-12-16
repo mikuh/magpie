@@ -206,7 +206,7 @@ func spentAmong(who access.Identity, cs []candidate) (access.SpentScope, bool) {
 // the same, and the accounts hold them too.
 func accountHolds(r *http.Request) (access.Identity, bool) {
 	who := access.Caller(r.Context())
-	return who, len(who.Accounts) > 0
+	return who, len(who.Accounts) > 0 || who.OrganizationID != ""
 }
 
 // accountHoldsOn is accountHolds for a way to provider pid that goes
@@ -631,6 +631,11 @@ func allowedCandidates(who access.Identity, cs []candidate, pl planned, members 
 // accounts are. A key that lists none uses every account, as keys
 // always did.
 func accountAllowed(who access.Identity, c candidate) bool {
+	// A subscription may resume a local agent session. This applies to
+	// group members, fallbacks and deferred candidates as well.
+	if who.OrganizationID != "" && c.p.Account != nil {
+		return false
+	}
 	if len(who.Accounts) == 0 {
 		return true
 	}

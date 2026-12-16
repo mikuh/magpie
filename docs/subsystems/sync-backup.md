@@ -5,6 +5,10 @@ bundle. `internal/davsync` keeps that bundle in a WebDAV folder, an S3 bucket,
 an Azure Blob Storage container or a GitHub repository. It merges changes between computers; it does not
 clone a working tree or synchronize arbitrary files.
 
+[Organization billing](organization-billing.md) is outside the bundle.
+Back up the authoritative SQLite file or PostgreSQL database separately.
+Store the connection secret outside the configuration directory.
+
 ## Sources of truth
 
 - [`Config`, `Configure`, `Status` and `syncOnce`](../../internal/davsync/davsync.go)

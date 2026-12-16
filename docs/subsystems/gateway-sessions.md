@@ -1,5 +1,9 @@
 # Gateway Session Aggregation
 
+[Organization keys](organization-billing.md) make stateless calls. The
+gateway strips client session headers and skips personal conversation
+recording for these requests. The billing ledger has no conversation text.
+
 The Sessions API combines file-backed native sessions with a read-only
 projection of gateway usage records. A gateway session identity is exactly
 `AgentOf(record.Agent) + record.Session`, where the session is the one the

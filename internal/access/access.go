@@ -313,6 +313,9 @@ const SessionIdle = 30 * time.Minute
 // models and the accounts it may use.
 type Identity struct {
 	KeyID, KeyName string
+	// OrganizationID belongs only to a prepaid API key, after gateway
+	// authentication. Such calls cannot use personal subscription accounts.
+	OrganizationID string
 	Limit          *Limit
 	More           []Limit
 	Models         []string
