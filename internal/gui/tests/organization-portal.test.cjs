@@ -252,6 +252,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     state.history = { inputRate: "", outputRate: "", cachedTokens: 8, reasoningTokens: 1 };
     await login();
     const row = page.locator("#key-list tr").filter({ hasText: "已归档" });
+    await row.getByText("仅历史用量").waitFor();
     assert.equal(await row.getByRole("button").count(), 1);
     await row.getByText("明细").click();
     const first = page.locator("#entries tbody tr").first();
