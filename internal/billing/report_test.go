@@ -62,10 +62,10 @@ func adminAccess(t *testing.T) {
 	view, err := AdminOverview(token)
 	check(t, err)
 	if view.Currency != "CNY" || view.Org.ID != org.ID || !view.Org.AdminEnabled || view.Org.Balance != "0" ||
-		!slices.Equal(view.Keys, []Key{key}) {
-		t.Fatal("the administrator saw the wrong organization, keys or balance")
+		!slices.Equal(view.Keys, []Key{key}) || !slices.Equal(view.Models, []string{"acme/chat"}) {
+		t.Fatal("the administrator saw the wrong organization, models, keys or balance")
 	}
-	excludesSecrets(t, view, token, otherToken, apiKey, otherKey, other.ID, foreign.ID, "private-receipt", "digest")
+	excludesSecrets(t, view, token, otherToken, apiKey, otherKey, other.ID, foreign.ID, "private-receipt", "digest", "prices")
 	excludesSecrets(t, overview(t), token, otherToken, apiKey, otherKey, "digest")
 	if _, err = Authenticate(token); !errors.Is(err, ErrDenied) {
 		t.Fatalf("admin token used as API key: %v", err)

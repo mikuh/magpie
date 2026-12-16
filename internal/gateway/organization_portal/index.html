@@ -91,15 +91,57 @@
           </button>
         </div>
         <div id="key-panel">
+          <section class="connection" aria-label="API 接入">
+            <div class="base">
+              <div class="address">
+                <strong>Base URL</strong><span class="hint">OpenAI 兼容</span>
+                <code id="base-url"></code>
+              </div>
+              <button id="copy-base" aria-live="polite">复制地址</button>
+              <button id="guide-toggle" class="link" aria-expanded="false" aria-controls="guide">接入指南</button>
+            </div>
+            <div id="guide" hidden>
+              <div class="setup">
+                <h2>客户端配置</h2>
+                <p>选择 OpenAI 兼容接口，粘贴上方地址。如果客户端自动添加 <code>/v1</code>，请去掉地址末尾的 <code>/v1</code>。</p>
+                <p>在下方找到使用中的密钥，点击「复制密钥」并填入 <strong>API Key</strong>。管理凭证仅用于登录。</p>
+                <label for="model">模型 ID 或别名</label>
+                <div class="buttons">
+                  <div class="picker" id="model-picker">
+                    <button id="model" aria-expanded="false" aria-controls="model-options"></button>
+                    <div class="choices" id="model-options" hidden></div>
+                  </div>
+                  <button id="copy-model" aria-live="polite">复制模型</button>
+                </div>
+                <p class="hint" id="model-hint"></p>
+              </div>
+              <div class="examples">
+                <div class="bar">
+                  <h2>cURL 示例</h2>
+                  <button id="copy-example" class="link" aria-live="polite">复制示例</button>
+                </div>
+                <p class="hint">先在终端设置环境变量 <code>ORG_API_KEY</code>，值为复制的 API Key。</p>
+                <div id="endpoints" role="group" aria-label="选择接口">
+                  <button data-endpoint="models">模型列表</button>
+                  <button data-endpoint="chat/completions">Chat</button>
+                  <button data-endpoint="responses">Responses</button>
+                  <button data-endpoint="messages">Messages</button>
+                </div>
+                <pre><code id="example"></code></pre>
+                <p class="hint" id="example-note"></p>
+              </div>
+            </div>
+            <p class="error" id="guide-status" role="status"></p>
+          </section>
           <p class="caption">所有密钥共用组织余额。下方为每个密钥自创建以来的累计用量，包含已停用的密钥。</p>
           <div id="key-list"></div>
         </div>
         <div id="ledger" hidden>
           <form id="filters">
-            <div id="key-picker">
+            <div id="key-picker" class="picker">
               <label for="pick">API 密钥</label>
               <button id="pick" type="button" aria-expanded="false" aria-controls="options"></button>
-              <div id="options" hidden></div>
+              <div id="options" class="choices" hidden></div>
             </div>
             <div><label for="from">开始日期</label><input type="date" id="from"></div>
             <div><label for="to">结束日期</label><input type="date" id="to"></div>

@@ -35,6 +35,8 @@ function clearTrend() {
 
 function logout(reason = "") {
   clearTrend();
+  clearGuideCopy();
+  toggleGuide(false);
   session?.controller.abort();
   session = null;
   exporting = false;
@@ -45,7 +47,8 @@ function logout(reason = "") {
   closeEditor();
   for (const id of ["edit", "login", "filters"]) byID(id).reset();
   for (const id of ["org-name", "org-factor", "updated", "metrics", "warning", "message", "key-list",
-    "options", "pick", "scope", "ledger-error", "entries", "totals", "page", "detail", "secret", "edit-error"]) {
+    "options", "pick", "scope", "ledger-error", "entries", "totals", "page", "detail", "secret", "edit-error",
+    "base-url", "model", "model-options", "model-hint", "example", "example-note"]) {
     byID(id).replaceChildren();
   }
   byID("console").hidden = byID("actions").hidden = true;
@@ -94,6 +97,7 @@ function overview(data) {
   session.org = data.org;
   session.currency = data.currency;
   session.keys = data.keys;
+  updateGuide(data);
   byID("updated").textContent = "更新于 " + stamp(Date.now()) + "（北京时间）";
   drawOverview();
   return true;
@@ -170,6 +174,43 @@ function table(columns, rows, kind, empty) {
   return list;
 }
 
+function displayMask(masked) {
+  // Identify older keys by their suffix without advertising the retired prefix.
+  return typeof masked === "string" ? masked.match(/(?:^sk-org-)?…[0-9a-f]{4,6}$/)?.[0] || "" : "";
+}
+
+function keyPriority(key) {
+  if (key.archived) return 2;
+  return !key.off && key.copyable === true ? 0 : 1;
+}
+
+function keyAccess(key, disabled) {
+  const access = el("div", null, "key-access");
+  const label = el("div");
+  label.append(el("strong", key.name));
+  access.append(label);
+  if (key.archived) {
+    label.append(el("small", "仅历史用量"));
+    return access;
+  }
+  if (key.copyable === true) {
+    const status = el("small", null, "key-feedback");
+    status.setAttribute("role", "status");
+    label.append(status);
+    const copy = el("button", "复制密钥", "key-copy");
+    copy.disabled = disabled;
+    copy.onclick = () => copySecret(copy, key, status);
+    access.append(copy);
+  } else {
+    const replace = el("button", "新建替代密钥");
+    replace.disabled = disabled;
+    replace.onclick = () => openEditor(null, key);
+    access.append(replace, el("small", "旧密钥无法恢复原文，新建后需更新客户端。"));
+  }
+  label.append(el("code", displayMask(key.masked)));
+  return access;
+}
+
 function drawOverview() {
   const { org, keys, currency } = session;
   byID("org-name").textContent = org.name;
@@ -185,27 +226,14 @@ function drawOverview() {
     metric("累计调用", count(org.calls), "启用密钥 " + keys.filter(k => !k.off).length + " / " + keys.filter(k => !k.archived).length),
   );
   byID("create").disabled = org.off;
-  const rows = keys.map(key => {
-    const access = el("div", null, "key-access");
-    access.append(el("code", key.masked));
-    if (key.archived) {
-      access.replaceChildren(el("small", "仅历史用量"));
-    } else if (key.copyable === true) {
-      const copy = el("button", "复制密钥", "link");
-      copy.setAttribute("aria-live", "polite");
-      copy.disabled = org.off;
-      copy.onclick = () => copySecret(copy, key);
-      access.append(copy);
-    } else {
-      access.append(el("small", "旧密钥无法恢复，请新建替换。"));
-    }
+  const rows = [...keys].sort((a, b) => keyPriority(a) - keyPriority(b)).map(key => {
     const details = el("button", "明细", "link");
     details.onclick = () => show("charge", key.id);
     const toggle = el("button", key.off ? "启用" : "停用", key.off ? "link" : "quiet danger");
     toggle.disabled = org.off;
     toggle.onclick = () => openEditor(key);
     return [
-      [el("strong", key.name), access], el("span", key.archived ? "已归档" : key.off ? "已停用" : "使用中", key.off ? "inactive" : "active"),
+      keyAccess(key, org.off), el("span", key.archived ? "已归档" : key.off ? "已停用" : "使用中", key.off ? "inactive" : "active"),
       count(key.calls), count(key.input), count(key.output), el("strong", money(key.spent)), key.archived ? [details] : [details, toggle],
     ];
   });
@@ -213,17 +241,35 @@ function drawOverview() {
     rows, "keys", "尚未创建 API 密钥。点击「新建密钥」开始使用。"));
 }
 
-function openEditor(key) {
+function replacementHint(original) {
+  return original.off ? "旧密钥仍为停用状态。请更新客户端并验证调用。" :
+    "旧密钥仍可使用。请先更新客户端并验证调用，再按需停用旧密钥。";
+}
+
+function matchesSecret(key, secret) {
+  return key?.orgID === session.org.id && !key.archived && key.copyable === true &&
+    typeof secret === "string" && /^sk-org-[a-f0-9]{64}$/.test(secret) && key.masked === "sk-org-…" + secret.slice(-6);
+}
+
+function openEditor(key, original) {
   clearCopy();
-  editing = key;
+  editing = { key, original };
   const action = key ? (key.off ? "启用" : "停用") : "新建";
   byID("dialog-title").textContent = action + " API 密钥";
-  byID("detail").textContent = key ? key.name + " · " + key.masked +
+  byID("detail").textContent = key ? key.name + " · " + displayMask(key.masked) +
     (key.off ? " 启用后可继续使用组织余额。" : " 停用后将拒绝新请求，历史用量会保留。") :
     "新密钥可使用组织的共享余额，请按应用或使用者命名。";
   byID("naming").hidden = !!key;
   byID("name").required = !key;
   byID("name").value = "";
+  if (original) {
+    byID("dialog-title").textContent = "新建替代密钥";
+    byID("detail").textContent = displayMask(original.masked) + " 仅保留摘要，无法恢复原文。" + replacementHint(original);
+    // maxlength counts UTF-16 units. Don't cut an emoji in half.
+    const suffix = "（替代）";
+    const base = original.name.slice(0, byID("name").maxLength - suffix.length).replace(/[\uD800-\uDBFF]$/, "");
+    byID("name").value = base.trimEnd() + suffix;
+  }
   byID("edit-error").textContent = "";
   byID("copy").hidden = byID("secret").hidden = true;
   byID("cancel").hidden = byID("cancel").disabled = byID("confirm").disabled = false;
@@ -236,6 +282,7 @@ function showSecret(key, secret, created) {
   byID("dialog-title").textContent = created ? "密钥已创建" : "手动复制密钥";
   byID("detail").textContent = key.name + (created && key.copyable === true ?
     " · 可在密钥列表中再次复制，请妥善保管。" : " · 请妥善保管，避免公开。");
+  if (created && editing.original) byID("detail").textContent += replacementHint(editing.original);
   byID("secret").textContent = secret;
   byID("name").required = false;
   byID("naming").hidden = byID("cancel").hidden = true;
@@ -265,22 +312,28 @@ byID("edit").onsubmit = async event => {
     return;
   }
   const name = byID("name").value.trim();
-  if (!editing && !name) {
+  const current = editing.key;
+  if (!current && !name) {
     byID("edit-error").textContent = "请输入密钥名称。";
     return;
   }
   byID("confirm").disabled = byID("cancel").disabled = true;
   byID("edit-error").textContent = "";
   try {
-    if (editing) {
-      const off = !editing.off;
-      await request("key-state", { id: editing.id, off });
-      editing.off = off;
+    if (current) {
+      const off = !current.off;
+      await request("key-state", { id: current.id, off });
+      current.off = off;
       closeEditor();
     } else {
       const { key, secret } = await request("key", { name });
-      session.keys.push(key);
-      showSecret(key, secret, true);
+      if (!matchesSecret(key, secret)) {
+        logout("密钥信息不一致，请重新登录并核对密钥列表。");
+        return;
+      }
+      session.keys.unshift(key);
+      if (document.hidden) closeEditor();
+      else showSecret(key, secret, true);
     }
     drawOverview();
   } catch (err) {
@@ -295,30 +348,33 @@ function clearCopy() {
   if (!copying) return;
   copying.controller.abort();
   clearTimeout(copying.timer);
-  copying.button.textContent = "复制密钥";
+  if (copying.status) copying.status.textContent = "";
+  else copying.button.textContent = "复制密钥";
   copying.button.disabled = false;
   copying = null;
 }
-async function copySecret(button, key) {
+async function copySecret(button, key, status) {
+  clearGuideCopy();
   clearCopy();
-  const job = copying = { button, controller: new AbortController() };
-  const message = byID(key ? "message" : "edit-error");
-  message.textContent = "";
+  const job = copying = { button, status, controller: new AbortController() };
+  if (status) status.classList.remove("failed");
+  else byID("edit-error").textContent = "";
   button.disabled = true;
-  button.textContent = "复制中…";
+  (status || button).textContent = "复制中…";
   let secret = byID("secret").textContent;
   if (key) {
     try {
       const result = await request("key-reveal", { id: key.id }, { signal: job.controller.signal });
       if (job !== copying) return;
       secret = result?.secret;
-      if (typeof secret !== "string" || !/^sk-org-[a-f0-9]{64}$/.test(secret) || !secret.endsWith(key.masked.slice(-6))) {
+      if (!matchesSecret(key, secret)) {
         throw new Error("密钥信息不一致，请刷新后重试。");
       }
     } catch (err) {
       if (job !== copying) return;
-      clearCopy();
-      message.textContent = err.message;
+      button.disabled = false;
+      status.classList.add("failed");
+      status.textContent = err.message;
       return;
     }
   }
@@ -334,7 +390,7 @@ async function copySecret(button, key) {
     return;
   }
   if (job !== copying) return;
-  button.textContent = "已复制";
+  (status || button).textContent = "已复制";
   button.disabled = false;
   job.timer = setTimeout(clearCopy, 2000);
 }
@@ -346,6 +402,8 @@ for (const id of tabs) byID(id + "-tab").onclick = () => {
 };
 function show(tab, key = "") {
   clearCopy();
+  clearGuideCopy();
+  toggleGuide(false);
   historyRead++;
   mode = tab;
   for (const id of tabs) byID(id + "-tab").setAttribute("aria-pressed", String(tab === id));
@@ -361,18 +419,39 @@ function show(tab, key = "") {
   loadPage([]);
 }
 
-const pick = byID("pick"), options = byID("options");
-function menu(open) {
-  options.hidden = !open;
-  pick.setAttribute("aria-expanded", String(open));
-  if (open) options.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+// The model and statement filters share one disclosure pattern.
+function picker(id) {
+  const container = byID(id), button = container.querySelector("button"), list = container.querySelector(".choices");
+  function menu(open) {
+    list.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    if (open) {
+      const selected = list.querySelector('[aria-pressed="true"]');
+      selected?.focus({ preventScroll: true });
+      if (selected) list.scrollTop = selected.offsetTop - list.clientHeight / 2;
+    }
+  }
+  button.onclick = () => menu(list.hidden);
+  document.addEventListener("click", event => {
+    if (!container.contains(event.target)) menu(false);
+  });
+  container.onkeydown = event => {
+    if (event.key === "Escape") {
+      menu(false);
+      button.focus({ preventScroll: true });
+    }
+  };
+  return () => menu(false);
 }
+
+const closeKeys = picker("key-picker"), closeModels = picker("model-picker");
+const pick = byID("pick"), options = byID("options");
 function pickKey(id) {
   keyID = id;
   pick.textContent = "全部密钥";
   options.replaceChildren();
   for (const key of [{ id: "", name: "全部密钥" }, ...session.keys]) {
-    const name = key.id ? key.name + " · " + key.masked : key.name;
+    const name = key.id ? key.name + " · " + (key.archived ? "已归档" : displayMask(key.masked)) : key.name;
     if (key.id === keyID) pick.textContent = name;
     const option = el("button", name);
     option.type = "button";
@@ -385,18 +464,98 @@ function pickKey(id) {
     options.append(option);
   }
   pick.title = pick.textContent;
-  menu(false);
+  closeKeys();
 }
-pick.onclick = () => menu(options.hidden);
-document.addEventListener("click", event => {
-  if (!byID("key-picker").contains(event.target)) menu(false);
-});
-byID("key-picker").onkeydown = event => {
-  if (event.key === "Escape") {
-    menu(false);
-    pick.focus({ preventScroll: true });
+
+function toggleGuide(open) {
+  closeModels();
+  byID("guide").hidden = !open;
+  byID("guide-toggle").setAttribute("aria-expanded", String(open));
+}
+byID("guide-toggle").onclick = () => toggleGuide(byID("guide").hidden);
+
+function updateGuide({ apiRoot, models = [] }) {
+  clearGuideCopy();
+  closeModels();
+  const root = apiRoot || location.origin + location.pathname.replace(/(?:\/v1)?\/organization\/$/, "");
+  byID("base-url").textContent = root + "/v1";
+  const model = byID("model"), list = byID("model-options");
+  model.disabled = byID("copy-model").disabled = !models.length;
+  byID("model-hint").textContent = models.length ?
+    "这里列出已定价的模型。若调用失败，请联系平台管理员核对上游配置。" : "请联系平台管理员启用模型。";
+  list.replaceChildren();
+  function select(value) {
+    model.textContent = value || "暂无可选模型";
+    for (const button of list.children) button.setAttribute("aria-pressed", String(button.textContent === value));
+    session.model = value;
+    showExample(value && session.endpoint ? session.endpoint : "models");
   }
-};
+  for (const value of models) {
+    const option = el("button", value);
+    option.onclick = () => {
+      closeModels();
+      select(value);
+      model.focus({ preventScroll: true });
+    };
+    list.append(option);
+  }
+  select(models.includes(session.model) ? session.model : models[0]);
+}
+
+// The public URL and model are data, even inside a pasted shell command.
+const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const endpoints = byID("endpoints").querySelectorAll("button");
+for (const button of endpoints) button.onclick = () => showExample(button.dataset.endpoint);
+function showExample(endpoint) {
+  clearGuideCopy();
+  session.endpoint = endpoint;
+  const listing = endpoint === "models", model = session.model;
+  for (const button of endpoints) {
+    button.disabled = !model && button.dataset.endpoint !== "models";
+    button.setAttribute("aria-pressed", String(button.dataset.endpoint === endpoint));
+  }
+  const lines = ["curl -i " + shellQuote(byID("base-url").textContent + "/" + endpoint)];
+  if (endpoint === "messages") {
+    lines.push('-H "x-api-key: $ORG_API_KEY"', "-H 'anthropic-version: 2023-06-01'");
+  } else {
+    lines.push('-H "Authorization: Bearer $ORG_API_KEY"');
+  }
+  if (!listing) {
+    const body = endpoint === "responses" ? { model, input: "你好", max_output_tokens: 128 } :
+      { model, messages: [{ role: "user", content: "你好" }], max_tokens: 128 };
+    lines.push("-H 'Content-Type: application/json'", "-d " + shellQuote(JSON.stringify(body)));
+  }
+  byID("example").textContent = lines.join(" \\\n  ");
+  byID("example-note").textContent = listing ? "GET · 验证密钥并获取模型列表，不消耗 Token。" :
+    "POST · 运行此示例会调用模型，费用从组织余额扣除。";
+}
+
+let guideCopy;
+function clearGuideCopy() {
+  byID("guide-status").textContent = "";
+  if (!guideCopy) return;
+  clearTimeout(guideCopy.timer);
+  guideCopy.button.textContent = guideCopy.label;
+  guideCopy = null;
+}
+for (const [id, target] of [["copy-base", "base-url"], ["copy-model", "model"], ["copy-example", "example"]]) {
+  const button = byID(id), source = byID(target);
+  button.onclick = async () => {
+    clearCopy();
+    clearGuideCopy();
+    const job = guideCopy = { button, label: button.textContent };
+    try {
+      await navigator.clipboard.writeText(source.textContent);
+      if (guideCopy !== job) return;
+      button.textContent = "已复制";
+      job.timer = setTimeout(clearGuideCopy, 2000);
+    } catch {
+      if (guideCopy !== job) return;
+      window.getSelection()?.selectAllChildren(source);
+      byID("guide-status").textContent = "浏览器未允许自动复制，请手动复制选中的内容。";
+    }
+  };
+}
 
 function query() {
   const params = new URLSearchParams({ kind: mode });
@@ -486,7 +645,7 @@ function renderLedger({ entries, totals }) {
     if (e.cachedTokens) tokens.push(el("small", "其中缓存读取 " + count(e.cachedTokens)));
     if (e.reasoningTokens) tokens.push(el("small", "其中推理 " + count(e.reasoningTokens)));
     if (e.note) tokens.push(el("small", e.note));
-    return [when, [el("strong", e.model), el("small", e.keyName || key?.name || e.keyID), el("code", e.masked || key?.masked)],
+    return [when, [el("strong", e.model), el("small", e.keyName || key?.name || e.keyID), el("code", displayMask(e.masked || key?.masked))],
       tokens, prices, el("strong", "−" + money(e.amount))];
   });
   byID("entries").replaceChildren(table(columns, rows, mode, credit ? "没有符合条件的充值记录。" : "没有符合条件的消费记录。"));

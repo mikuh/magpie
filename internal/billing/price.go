@@ -201,30 +201,35 @@ func UpdatePriceIn(currency string, p PriceUpdate) error {
 }
 
 func ActiveModels() ([]string, error) {
-	models := []string{}
+	var models []string
 	err := transact(read, func(tx *sql.Tx) error {
-		has, _, err := priceColumns(tx)
-		if err != nil {
+		var err error
+		models, err = activeModels(tx)
+		return err
+	})
+	return models, err
+}
+
+// The portal and /v1/models share the same enabled IDs and aliases.
+// Read only their names within the caller's ledger snapshot.
+func activeModels(tx *sql.Tx) ([]string, error) {
+	has, _, err := priceColumns(tx)
+	if err != nil {
+		return nil, err
+	}
+	query := "SELECT model FROM prices WHERE off=false"
+	if has {
+		query += ` UNION ALL SELECT a.alias FROM prices a WHERE a.off=false AND a.alias IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM prices p WHERE p.model=a.alias)`
+	}
+	models := []string{}
+	err = each(tx, query+" ORDER BY model", func(rows *sql.Rows) error {
+		var model string
+		if err := rows.Scan(&model); err != nil {
 			return err
 		}
-		query := "SELECT model FROM prices WHERE off=false"
-		if has {
-			query += ` UNION ALL SELECT a.alias FROM prices a WHERE a.off=false AND a.alias IS NOT NULL
-				AND NOT EXISTS (SELECT 1 FROM prices p WHERE p.model=a.alias)`
-		}
-		rows, err := tx.Query(query + " ORDER BY model")
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var model string
-			if err := rows.Scan(&model); err != nil {
-				return err
-			}
-			models = append(models, model)
-		}
-		return rows.Err()
+		models = append(models, model)
+		return nil
 	})
 	return models, err
 }

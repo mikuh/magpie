@@ -141,6 +141,12 @@ a portal token. The UIs send only a key ID, copy locally and offer manual
 selection when clipboard access fails. See the [ledger tests](../../internal/billing/key_copy_test.go)
 and [portal checks](../../internal/gateway/organization_portal_test.go).
 
+The portal lists active, recoverable keys first. Each copy checks the
+returned secret against the selected key's mask. Copying connection
+details cancels a pending reveal. A legacy row shows its suffix and
+offers a prefilled creation dialog. Only explicit confirmation issues a
+new credential. The original keeps its state, ID and usage history.
+
 ### Imported history
 
 An `archive_` key ID identifies a disabled, read-only group of imported
@@ -177,12 +183,24 @@ funds, factors, portal tokens or open holds.
 
 | Route under `/organization/api/` | Contract |
 | --- | --- |
-| GET `overview` | One organization, its currency, all its keys and lifetime totals |
+| GET `overview` | One organization, its currency, keys, lifetime totals, `models` and optional `apiRoot` |
 | POST `key` | JSON `name`. Returns the key and its secret |
 | POST `key-reveal` | JSON `id`. Copies a recoverable key in this organization only |
 | POST `key-state` | JSON `id, off`. A key outside this organization returns 404 |
 | GET `history` | Up to 100 posted entries, newest first. Use the last ID as `beforeID` when `more` is true. Totals cover the full filter |
 | GET `export.csv` | All matching entries without a cursor. Over 50,000 returns 413 before writing the CSV |
+
+[`AdminOverview`](../../internal/billing/admin.go) reads `models` in the
+authenticated transaction using the [same query](../../internal/billing/price.go)
+as `GET /v1/models`. This array contains enabled model IDs and aliases.
+It excludes rates and does not test upstream availability.
+[`portalAPIRoot`](../../internal/gateway/organization_portal.go) derives
+`apiRoot` only from a valid `MAGPIE_PUBLIC_URL`, retaining any proxy prefix
+and removing a trailing `/v1`. If omitted, the client uses the portal's
+origin and mount prefix. The guide appends `/v1` for OpenAI clients and
+shows full request URLs in cURL examples. Copying examples never retrieves
+a key or sends inference requests. Commands reference `ORG_API_KEY` and
+quote the selected model and URL as data. See the [browser tests](../../internal/gui/tests/organization-portal.test.cjs).
 
 [`AdminReport`](../../internal/billing/report.go) accepts optional `kind`
 (`charge` or `credit`), `keyID` for charges, and inclusive `from` and `to`

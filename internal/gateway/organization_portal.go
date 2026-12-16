@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 
@@ -66,6 +67,27 @@ func serveOrganizationPortal(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Advertise only the explicit, validated MAGPIE_PUBLIC_URL. The client
+// appends /v1 to the proxy prefix and otherwise uses its own origin.
+func portalAPIRoot() string {
+	base := namedPublicURL()
+	if base == "" {
+		return ""
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(base, "?#") ||
+		u.RawPath != "" || u.Path != "" && path.Clean(u.Path) != u.Path {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return ""
+		}
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/v1")
+	return u.String()
+}
+
 func portalAPI(w http.ResponseWriter, r *http.Request, endpoint string) {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 		writeJSON(w, 403, map[string]string{"error": "请从组织控制台访问。"})
@@ -85,7 +107,15 @@ func portalAPI(w http.ResponseWriter, r *http.Request, endpoint string) {
 	var result any
 	switch r.Method + " " + endpoint {
 	case "GET overview":
-		result, err = billing.AdminOverview(secret)
+		var view struct {
+			billing.AdminView
+			APIRoot string `json:"apiRoot,omitempty"`
+		}
+		view.AdminView, err = billing.AdminOverview(secret)
+		if err == nil {
+			view.APIRoot = portalAPIRoot()
+		}
+		result = view
 	case "GET history", "GET export.csv":
 		f, parseErr := billing.ParseFilter(q)
 		if parseErr != nil {

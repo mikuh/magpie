@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,6 +135,66 @@ func TestOrganizationPortal(t *testing.T) {
 	check(billing.RevokeAdmin(org.ID))
 	call(admin, "key-reveal", body, 401)
 	call(admin, "overview", "", 401)
+}
+
+func TestOrganizationPortalAccess(t *testing.T) {
+	h, org, key := orgGateway(t, http.NotFound)
+	admin, err := billing.RotateAdmin(org.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	price := billing.Price{Model: "plan/m1", Alias: "fast", Input: "19.123456", Output: "5", Factor: "3"}
+	if err := billing.SetPrice(price); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LAZYCAT_APP_DOMAIN", "fallback.example")
+	overview := func(public, root string, want []string) {
+		t.Helper()
+		t.Setenv("MAGPIE_PUBLIC_URL", public)
+		r := httptest.NewRequest("GET", "/organization/api/overview", nil)
+		r.Host = "untrusted.example"
+		r.Header.Set("X-Forwarded-Host", "forwarded.example")
+		r.Header.Set("Authorization", "Bearer "+admin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("overview: %d", w.Code)
+		}
+		var view struct {
+			Models  []string
+			APIRoot string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		listed := keyListedIDs(t, h, key, "/v1/models")
+		if view.Models == nil || !slices.Equal(view.Models, want) || !slices.Equal(view.Models, listed) {
+			t.Errorf("portal models = %v, /v1/models = %v, want %v", view.Models, listed, want)
+		}
+		if view.APIRoot != root || strings.Contains(w.Body.String(), `"apiRoot":`) != (root != "") {
+			t.Errorf("apiRoot = %q, want %q", view.APIRoot, root)
+		}
+		for _, private := range []string{admin, key, "upstream-secret", "plan/m2", price.Input, `"prices":`, "private-value"} {
+			if strings.Contains(w.Body.String(), private) {
+				t.Fatal("overview exposed credentials, prices or an unpriced model")
+			}
+		}
+	}
+	ids := []string{"fast", "plan/m1"}
+	overview("https://api.example/team/v1///", "https://api.example/team", ids)
+	overview("http://[::1]:3425/", "http://[::1]:3425", ids)
+	for _, invalid := range []string{
+		"", "ftp://api.example", "https://:443", "https://api.example:65536",
+		"https://user:private-value@api.example", "https://api.example?token=private-value",
+		"https://api.example/#private-value", "https://api.example/team/../v1", "https://api.example/team%2Fv1",
+	} {
+		overview(invalid, "", ids)
+	}
+	price.Off = true
+	if err := billing.SetPrice(price); err != nil {
+		t.Fatal(err)
+	}
+	overview("https://api.example/v1", "https://api.example", []string{})
 }
 
 func TestOrganizationPortalNetwork(t *testing.T) {

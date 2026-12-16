@@ -51,7 +51,7 @@ async function fixture(t, engine, width) {
     events.push({ file, args, body, headers });
     if (state.expired || headers.authorization !== "Bearer " + admin) return json({ error: "组织管理凭证无效" }, 401);
     switch (file) {
-      case "api/overview": return json({ currency: state.currency, org, keys });
+      case "api/overview": return json({ currency: state.currency, org, keys, models: state.models, apiRoot: state.apiRoot });
       case "api/key": {
         const item = { ...key, id: "key-c", masked: "sk-org-…cccccc", name: body.name, spent: "0", input: 0, output: 0, calls: 0 };
         keys.push(item);
@@ -93,6 +93,78 @@ async function fixture(t, engine, width) {
 }
 
 for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "chromium"]) {
+  test(`${engine}: connection guide copies the public base and safe examples without fetching a key`, async t => {
+    const { page, login, state, events, clipboard, errors, fits } = await fixture(t, engine, 1180);
+    state.apiRoot = "https://api.example.test/relay";
+    state.models = ["relay/conversation", "chat-fast"];
+    await login();
+    const base = state.apiRoot + "/v1";
+    await page.locator("#base-url").waitFor();
+    assert.equal(await page.locator("#base-url").textContent(), base);
+    assert.ok(await page.locator("#guide").isHidden());
+    await page.locator("#copy-base").click();
+    await page.locator("#guide-toggle").click();
+    await page.locator("#copy-example").click();
+    await page.locator("#copy-example:text-is('已复制')").waitFor();
+    assert.equal(clipboard[0], base);
+    assert.ok(clipboard[1].includes(base + "/models"));
+    assert.match(clipboard[1], /Authorization: Bearer \$ORG_API_KEY/);
+    assert.doesNotMatch(clipboard[1], /-d /);
+    await page.locator("#model").click();
+    await page.locator("#model-options").getByText("chat-fast").click();
+    await page.locator("#copy-model").click();
+    await page.locator("#copy-model:text-is('已复制')").waitFor();
+    assert.equal(clipboard.at(-1), "chat-fast");
+    for (const [path, limit] of [["chat/completions", "max_tokens"], ["responses", "max_output_tokens"], ["messages", "max_tokens"]]) {
+      await page.locator(`[data-endpoint="${path}"]`).click();
+      await page.locator("#copy-example").click();
+      await page.locator("#copy-example:text-is('已复制')").waitFor();
+      const command = clipboard.at(-1);
+      assert.equal(command, await page.locator("#example").textContent());
+      assert.ok(command.includes(base + "/" + path));
+      assert.ok(command.includes(path === "messages" ? "x-api-key: $ORG_API_KEY" : "Authorization: Bearer $ORG_API_KEY"));
+      const payload = JSON.parse(command.split("-d '")[1].slice(0, -1));
+      assert.equal(payload.model, "chat-fast");
+      assert.ok(payload[limit] > 0);
+      assert.ok(path === "responses" ? payload.input : payload.messages[0].content);
+    }
+    assert.equal(events.length, 1);
+    assert.ok(clipboard.every(value => ![admin, secret, production].some(token => value.includes(token))));
+    assert.ok(await fits());
+    await page.locator("#logout").click();
+    assert.doesNotMatch(await page.content(), /api\.example\.test|chat-fast|relay\/conversation/);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: mobile guide handles a missing model list, blocked clipboard and a changed catalog`, async t => {
+    const { page, login, state, events, errors, fits } = await fixture(t, engine, 320);
+    state.denyCopy = true;
+    await login();
+    await page.locator("#guide-toggle").click();
+    await page.locator("#copy-base").click();
+    await page.locator('#guide-status:has-text("手动复制")').waitFor();
+    assert.equal(await page.evaluate(() => getSelection().toString()), origin + "/v1");
+    assert.ok(await page.locator('[data-endpoint="responses"]').isDisabled());
+    assert.ok(await page.locator("#copy-model").isDisabled());
+    assert.ok(await fits());
+    state.models = ["relay/" + "a".repeat(120) + "'$(echo example)<test>"];
+    await page.locator("#refresh").click();
+    await page.locator('[data-endpoint="responses"]').click();
+    const example = await page.locator("#example").textContent();
+    assert.ok(example.includes("'\\''$(echo example)<test>"));
+    assert.equal(await page.locator("#guide test").count(), 0);
+    await page.locator("#copy-model").click();
+    await page.locator('#guide-status:has-text("手动复制")').waitFor();
+    assert.equal(await page.evaluate(() => getSelection().toString()), state.models[0]);
+    assert.ok(await fits());
+    state.models = [];
+    await page.locator("#refresh").click();
+    await page.locator('#endpoints [aria-pressed=true][data-endpoint="models"]').waitFor();
+    assert.doesNotMatch(await page.content(), /echo example/);
+    assert.ok(events.every(event => event.file === "api/overview"));
+    assert.deepEqual(errors, []);
+  });
+
   test(`${engine}: organization login and key lifecycle keep credentials in memory and clear them on logout`, async t => {
     const { page, login, errors, events, state, fits, clipboard } = await fixture(t, engine, 1152);
     assert.equal(events.length, 0);
@@ -163,6 +235,9 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     await page.locator("#refresh").click();
     await page.locator("#refresh:enabled").waitFor();
     assert.match(await legacy.textContent(), /无法恢复.*新建/);
+    await legacy.getByRole("button", { name: "新建替代密钥" }).click();
+    assert.match(await page.locator("#detail").textContent(), /仍为停用/);
+    await page.locator("#cancel").click();
     assert.deepEqual(events.map(e => e.file), ["api/overview", "api/overview"]);
     assert.equal(await fits(), true);
     assert.ok(!(await page.content()).includes(production));
@@ -183,6 +258,125 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     assert.equal(events.filter(e => e.file === "api/key-reveal").length, 2);
     assert.ok(!(await page.content()).includes(production));
     assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: a repeat copy fetches the selected key again and leaves disabled keys disabled`, async t => {
+    const { page, login, events, keys, clipboard, errors } = await fixture(t, engine, 950);
+    keys.unshift({ ...keys[0], name: "备用", id: "key-c", masked: "sk-org-…cccccc", off: true });
+    await login();
+    const rows = page.locator("#key-list tbody tr");
+    const live = rows.filter({ hasText: "生产服务" });
+    const copy = live.getByRole("button", { name: "复制密钥" });
+    await copy.click();
+    await live.getByText("已复制").waitFor();
+    assert.equal(await copy.count(), 1, "copy remains available during success feedback");
+    await copy.click();
+    await live.getByText("已复制").waitFor();
+    assert.deepEqual(clipboard, [production, production]);
+    assert.match(await rows.first().textContent(), /生产服务/);
+    const disabled = rows.filter({ hasText: "备用" });
+    await disabled.getByRole("button", { name: "复制密钥" }).click();
+    await disabled.getByText("已复制").waitFor();
+    assert.deepEqual(clipboard, [production, production, secret]);
+    assert.deepEqual(events.slice(1).map(e => [e.file, e.body.id]), [
+      ["api/key-reveal", "key-a"], ["api/key-reveal", "key-a"], ["api/key-reveal", "key-c"],
+    ]);
+    assert.match(await disabled.textContent(), /已停用/);
+    const html = await page.content();
+    assert.ok(!html.includes(production) && !html.includes(secret));
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: replacing a legacy key requires confirmation and never disables its original`, async t => {
+    const { page, login, events, keys, errors, fits, state } = await fixture(t, engine, 320);
+    const old = keys[1];
+    old.off = false;
+    old.name = "研发组" + "🚀".repeat(50);
+    await login();
+    const rows = page.locator("#key-list tbody tr");
+    const legacy = rows.filter({ hasText: "a37542" });
+    await legacy.waitFor();
+    const replace = legacy.getByRole("button", { name: "新建替代密钥" });
+    assert.equal(await replace.count(), 1);
+    assert.doesNotMatch(await legacy.textContent(), /magpie|复制密钥/);
+    await replace.click();
+    const suggested = await page.getByLabel("密钥名称").inputValue();
+    assert.match(suggested, /^研发组🚀+（替代）$/u);
+    assert.ok(suggested.length <= 100);
+    assert.match(await page.locator("#detail").textContent(), /更新客户端.*停用旧密钥/);
+    assert.equal(await fits(), true);
+    await page.locator("#cancel").click();
+    await page.locator("#create").click();
+    assert.equal(await page.locator("#name").inputValue(), "");
+    await page.locator("#cancel").click();
+    await replace.click();
+    assert.deepEqual(events.map(e => e.file), ["api/overview"]);
+    await page.locator("#confirm").click();
+    await page.getByText(secret, { exact: true }).waitFor();
+    assert.match(await page.locator("#detail").textContent(), /更新客户端.*停用旧密钥/);
+    await page.locator("#confirm").click();
+    assert.deepEqual(events.slice(1).map(e => [e.file, e.body]), [["api/key", { name: suggested }]]);
+    assert.match(await rows.first().textContent(), /替代.*复制密钥/);
+    assert.match(await legacy.textContent(), /使用中/);
+    assert.equal(old.off, false);
+    assert.equal(await fits(), true);
+    state.history = { keyID: old.id, keyName: old.name, masked: old.masked };
+    await legacy.getByText("明细").click();
+    await page.locator("#entries tr").first().waitFor({ state: "attached" });
+    for (const id of ["pick", "options", "entries"]) {
+      const text = await page.locator("#" + id).textContent();
+      assert.match(text, /a37542/);
+      assert.doesNotMatch(text, /magpie/);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: mismatched replacement and incomplete key masks cannot disclose a secret`, async t => {
+    const { page, login, clipboard, keys, errors } = await fixture(t, engine, 960);
+    keys[0].masked = "";
+    await login();
+    const row = page.locator("#key-list tr").filter({ hasText: "生产服务" });
+    await row.getByText("复制密钥").click();
+    await row.getByText(/密钥信息不一致/).waitFor();
+    assert.ok(!(await page.content()).includes(production));
+    await page.route("**/api/key", route => route.fulfill({
+      json: { key: { ...keys[0], orgID: "other", masked: "sk-org-…cccccc" }, secret },
+    }));
+    await page.getByRole("button", { name: "新建替代密钥" }).click();
+    await page.locator("#confirm").click();
+    await page.locator("#enter").waitFor();
+    assert.match(await page.locator("#login-error").textContent(), /重新登录/);
+    assert.deepEqual(clipboard, []);
+    const html = await page.content();
+    assert.ok(!html.includes(secret) && !html.includes(production));
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: copying the base URL cancels a pending key reveal`, async t => {
+    const { page, login, clipboard, errors } = await fixture(t, engine, 950);
+    await login();
+    await page.evaluate(() => {
+      const send = window.fetch;
+      window.fetch = async (url, options) => {
+        const response = await send(url, options);
+        if (url.endsWith("key-reveal")) {
+          window.fetch = send;
+          window.reveal = options.signal;
+          await new Promise(resolve => { window.release = resolve; });
+        }
+        return response;
+      };
+    });
+    const copy = page.locator("#key-list").getByText("复制密钥");
+    await copy.click();
+    await page.waitForFunction(() => !!window.release);
+    await page.locator("#copy-base").click();
+    await page.locator("#copy-base:text-is('已复制')").waitFor();
+    assert.ok(await page.evaluate(() => { window.release(); return window.reveal.aborted; }));
+    await copy.click();
+    await page.locator("#key-list").getByText("已复制").waitFor();
+    assert.deepEqual(clipboard, [origin + "/v1", production]);
     assert.deepEqual(errors, []);
   });
 

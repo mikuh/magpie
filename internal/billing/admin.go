@@ -12,9 +12,10 @@ import (
 const adminPrefix = legacyPrefix + "admin-"
 
 type AdminView struct {
-	Currency string `json:"currency"`
-	Org      Org    `json:"org"`
-	Keys     []Key  `json:"keys"`
+	Currency string   `json:"currency"`
+	Org      Org      `json:"org"`
+	Keys     []Key    `json:"keys"`
+	Models   []string `json:"models"`
 }
 
 // A legacy SQLite ledger remains readable without mutation. Create this
@@ -120,7 +121,11 @@ func AdminOverview(secret string) (AdminView, error) {
 		if len(orgs) != 1 {
 			return ErrDenied
 		}
-		result = AdminView{Currency: currency, Org: orgs[0], Keys: keys}
+		models, err := activeModels(tx)
+		if err != nil {
+			return err
+		}
+		result = AdminView{Currency: currency, Org: orgs[0], Keys: keys, Models: models}
 		return nil
 	})
 	if err != nil {
