@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"encoding/csv"
 	"errors"
 	"io"
 	"net/http"
@@ -35,6 +36,8 @@ func TestOrganizationBillingAdminOnly(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{"GET", "/billing"},
 		{"GET", "/billing/history?orgID=team"},
+		{"GET", "/billing/report?kind=charge"},
+		{"GET", "/billing/export.csv?kind=credit"},
 		{"POST", "/billing/credit"},
 		{"POST", "/billing/price"},
 		{"POST", "/billing/key"},
@@ -418,5 +421,57 @@ func TestOrganizationBillingWebToGateway(t *testing.T) {
 	view := post("", "")
 	if view.Get("currency").String() != "CNY" || calls.Load() != 2 || view.Get("holds.#").Int() != 0 || view.Get("orgs.0.balance").String() != "0.00017" || view.Get("orgs.0.input").Int() != 60 || view.Get("keys.0.output").Int() != 10 || view.Get("keys.1.spent").String() != "0.00004" {
 		t.Fatalf("after two calls: %s", view.Raw)
+	}
+}
+
+func TestOrganizationBillingReports(t *testing.T) {
+	sandboxHome(t)
+	h := Handler(nil, nil)
+	get := func(path string, status int) gjson.Result {
+		t.Helper()
+		return billingRequest(t, h, path, "", status)
+	}
+	for _, path := range []string{"report", "export.csv"} {
+		for _, q := range []string{"", "kind=hold", "kind=charge&kind=credit", "kind=credit&keyID=x", "kind=charge&orgID=x&orgID=", "kind=credit&other=1", "kind=charge&to=", "kind=credit&from=2023-02-29", "kind=charge&keyID=%zz"} {
+			if get(path+"?"+q, 400).Get("code").String() != "billing_invalid" {
+				t.Errorf("accepted bad filter %s?%s", path, q)
+			}
+		}
+	}
+	get("export.csv?kind=charge&beforeID=cursor", 400)
+	empty := get("report?kind=charge", 200)
+	if empty.Get("entries").Raw != "[]" || empty.Get("currency").String() != "CNY" || empty.Get("totals.count").Raw != "0" || empty.Get("totals.spent").String() != "0" || empty.Get("totals.credited").String() != "0" || empty.Get("more").Raw != "false" {
+		t.Fatalf("empty report: %s", empty.Raw)
+	}
+	first := billingRequest(t, h, "org", `{"name":"@团队","factor":"1"}`, 200).Get("org.id").String()
+	other := billingRequest(t, h, "org", `{"name":"Other","factor":"1"}`, 200).Get("org.id").String()
+	for _, id := range []string{first, other} {
+		billingRequest(t, h, "credit", `{"currency":"CNY","orgID":"`+id+`","amount":"1.5","requestID":"private-`+id+`","note":" =1+2"}`, 200)
+	}
+	page := get("report?kind=credit&orgID=", 200)
+	if page.Get("totals.count").Int() != 2 || page.Get("totals.credited").String() != "3" || page.Get("entries.#").Int() != 2 || strings.Contains(page.Raw, "private-") {
+		t.Fatalf("wrong platform report: %s", page.Raw)
+	}
+	scoped := get("report?kind=credit&orgID="+first, 200)
+	if scoped.Get("entries.0.orgName").String() != "@团队" || scoped.Get("totals.count").Int() != 1 || scoped.Get("totals.credited").String() != "1.5" {
+		t.Fatalf("wrong organization report: %s", scoped.Raw)
+	}
+	get("report?kind=credit&orgID="+other+"&beforeID="+scoped.Get("entries.0.id").String(), 404)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/billing/export.csv?kind=credit&orgID="+first, nil))
+	if w.Code != 200 || w.Header().Get("Content-Type") != "text/csv; charset=utf-8" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("download: %d %v", w.Code, w.Header())
+	}
+	raw := w.Body.String()
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(raw, "\ufeff"))).ReadAll()
+	if err != nil || len(rows) != 2 || !strings.HasPrefix(raw, "\ufeff") || strings.Contains(raw, "private-") || strings.Contains(raw, other) {
+		t.Fatalf("unexpected CSV contents: %v, %d rows", err, len(rows))
+	}
+	row := map[string]string{}
+	for i, key := range rows[0] {
+		row[key] = rows[1][i]
+	}
+	if row["组织 ID"] != first || row["组织名称"] != "'@团队" || row["充值金额"] != "1.5" || row["备注"] != "' =1+2" {
+		t.Fatalf("wrong or unsafe CSV fields: %v", row)
 	}
 }

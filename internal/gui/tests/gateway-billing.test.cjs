@@ -64,8 +64,9 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       const events = [], errors = [], clipboard = [];
       page.on("pageerror", (e) => errors.push(e.message));
       await page.route("**/*", fixture(lang, lang === "zh" ? "dark" : "light", clipboard));
-      const relay = { id: "relay", name: "Relay", icon: "generic", models: [{ id: "m", name: "Model", on: true }], agents: [] };
+      const relay = { id: "relay", name: "Relay", icon: "generic", key: { set: true, masked: "sk-…1234" }, models: [{ id: "m", name: "Model", on: true }], agents: [] };
       await page.route("**/api/providers*", (route) => route.fulfill({ json: {
+        presets: [], excluded: [],
         providers: [relay, { ...relay, id: "plan", name: "Plan", account: { agent: "plan", user: "me" } }],
         gateway: { running: true, mine: true, window: true, url: "http://127.0.0.1:3999", publicURL: "https://gateway.test/prefix", calls: [],
           groups: [{ id: "group/fast", name: "Fast", members: ["relay/m"] }] },
@@ -73,6 +74,9 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await page.route("**/api/billing**", ledger(events));
       await page.goto("http://magpie.test/?view=gateway");
       await page.locator("#gatewayKeysOff").waitFor();
+      for (const view of ["organizations", "pricing", "billing-usage", "credits"]) {
+        assert.ok(!await page.locator(`#nav button[data-view="${view}"]`).isVisible(), "regular installations keep the Gateway panel");
+      }
       assert.equal(events.length, 0);
       const box = page.locator("#billing"), ed = page.locator("#modal .bill-edit");
       const click = async (selector) => {

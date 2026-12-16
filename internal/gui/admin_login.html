@@ -125,11 +125,12 @@
     </div>
     <form action="/admin/login" method="post">
       <h1>平台管理员登录</h1>
+      <input type="hidden" name="view" value="{{.View}}">
       <input type="text" name="username" value="admin" autocomplete="username" readonly hidden>
       <label for="password">管理员密码</label>
       <input type="password" id="password" name="password" autocomplete="current-password"
              placeholder="请输入密码" aria-describedby="error" required autofocus>
-      <p role="alert" id="error">{{if .}}密码不正确，请重试。{{end}}</p>
+      <p role="alert" id="error">{{if .Failed}}密码不正确，请重试。{{end}}</p>
       <button type="submit">登录管理后台</button>
     </form>
   </main>

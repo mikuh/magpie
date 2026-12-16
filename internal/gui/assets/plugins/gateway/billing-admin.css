@@ -1,0 +1,147 @@
+/* Dedicated billing servers use the shell's page and sidebar navigation.
+   At phone widths the same four buttons move into the bottom bar. */
+body.billing-platform.side-nav {
+  --side-w: 210px;
+}
+body.billing-platform.side-nav #nav > button[data-view] { min-height: 34px; }
+body.billing-platform.side-nav #nav > button[data-gl="billing"].on { color: var(--accent); }
+body.billing-platform.side-nav #nav > button[data-gl="billing"].on .nav-ic { color: currentColor; }
+body.billing-platform.side-nav #nav > .nav-gl[data-gl="billing"] { padding-top: 4px; }
+@media (min-width: 761px) and (pointer: fine) {
+  body.billing-platform:not(.side-nav) #nav { max-width: calc(100% - 170px); overflow-x: auto; scrollbar-width: none; }
+}
+body.window.billing-platform :is(#view-organizations, #view-pricing, #view-billing-usage, #view-credits) {
+  padding-inline: clamp(16px, 3vw, 44px);
+  padding-bottom: 36px;
+}
+.billing-page, #billing.billing-page {
+  width: 100%;
+  max-width: 1250px;
+  align-self: center;
+  flex: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.billing-page button:enabled { cursor: pointer; }
+.bp-heading, .bp-actions, .bp-tools, .bp-field, .bp-heading button, .bp-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bp-heading { margin: 18px 0 21px; flex-wrap: wrap; }
+.bp-heading h1 { font-size: 24px; font-weight: 650; letter-spacing: -.035em; margin: 0; }
+.bp-heading .text { font-size: 13px; padding: 0 14px; height: 36px; border-radius: 9px; font-weight: 550; }
+.bp-heading .bill-refresh { color: var(--fg-2); border: 1px solid var(--line); background: var(--card); }
+.bp-heading .bill-refresh:hover { background: var(--card-2); border-color: var(--muted); }
+.bp-summary { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; margin-bottom: 18px; }
+.bp-card, .bp-metric {
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  box-shadow: 0 2px 4px rgba(20,30,60,.025);
+}
+.bp-metric { display: grid; grid-template-columns: 1fr auto; align-items: center; padding: 15px 18px 17px; color: var(--ctl-fg); }
+.bp-metric strong { grid-column: 1/-1; color: var(--fg); font-size: clamp(18px,2.5cqw,26px); font-weight: 600; letter-spacing: -.03em; margin-top: 5px; }
+.bp-symbol { grid-area: 1/2; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); }
+.bp-metric:nth-child(2) .bp-symbol { color: #3982cf; background: color-mix(in srgb, #4880ff 11%, var(--card)); }
+.bp-metric:nth-child(3) .bp-symbol { color: var(--green); background: color-mix(in srgb, var(--green) 11%, var(--card)); }
+.bp-metric:nth-child(4) .bp-symbol { color: #c4802c; background: color-mix(in srgb, #ffad36 11%, var(--card)); }
+.bp-tip, .bp-source { color: var(--ctl-fg); margin: 0 0 16px; }
+.bp-source { margin: 12px 2px; font-size: 12px; }
+.bp-tools { padding: 15px 18px; flex-wrap: wrap; }
+.bp-tools .segs { font-size: 12px; }
+.bp-tools .segs button { min-height: 28px; padding-inline: 12px; }
+.bp-field { width: min(320px,100%); padding: 0 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--card-2); color: var(--ctl-fg); }
+.bp-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.bp-field input.bill-search { width: 100%; flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--fg); font-size: 13px; height: 34px; padding: 0; box-shadow: none; }
+.bp-field input::placeholder { color: var(--ctl-fg); }
+.bp-empty { padding: 48px 24px 58px; text-align: center; border-top: 1px solid var(--line); }
+.bp-empty svg { color: var(--accent); margin-bottom: 10px; }
+.bp-empty strong { display: block; font-size: 16px; font-weight: 600; }
+.bp-empty p { margin: 7px auto 0; color: var(--ctl-fg); max-width: 370px; }
+.bp-grid {
+  display: grid;
+  grid-template-columns: minmax(140px,2fr) 1fr .8fr 1fr 1fr minmax(210px,1.8fr);
+  align-items: center;
+  gap: 14px;
+  border-top: 1px solid var(--line-2);
+  padding: 15px 18px;
+}
+.bp-grid > * { min-width: 0; }
+.bp-grid:last-child { border-radius: 0 0 14px 14px; }
+#billingPrices .bp-grid { grid-template-columns: minmax(170px,2.4fr) repeat(3,1fr) .8fr auto; }
+#billingPrices .bp-grid > :last-child { min-width: 70px; }
+.bp-columns { padding-block: 10px; font-size: 12px; font-weight: 500; color: var(--ctl-fg); background: var(--card-2); }
+.bp-cell small { display: none; }
+.bp-cell { font-size: 13px; user-select: text; -webkit-user-select: text; }
+.bp-model { color: var(--fg); font-size: 13px; user-select: text; -webkit-user-select: text; }
+#billing.billing-page .bill-org {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  gap: 9px;
+  background: transparent;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bp-identity { display: grid; min-width: 0; gap: 3px; }
+.bp-identity strong { font-size: 14px; font-weight: 600; }
+.bp-identity small, .bp-cell small { font-size: 12px; color: var(--ctl-fg); }
+.bp-org-row .bill-org svg { color: var(--ctl-fg); flex: none; }
+.bp-actions { gap: 2px; justify-content: flex-end; flex-wrap: wrap; }
+.bp-grid .text, #billing.billing-page .bill-details .text { font-size: 13px; color: var(--accent); font-weight: 500; min-height: 30px; }
+.bp-grid .bill-credit { background: var(--accent-soft); padding-inline: 11px; border-radius: 8px; }
+.bp-status { gap: 6px; font-size: 12px; color: var(--fg-2); }
+.bp-status::before { content: ""; background: var(--green); width: 7px; height: 7px; border-radius: 50%; }
+.bp-status.off::before { background: var(--muted); }
+.bp-org-row:hover, .bp-grid.bill-price:hover, .bp-org-row.is-open { background: color-mix(in srgb,var(--accent) 4%,var(--card)); }
+#billing.billing-page .bill-details { background: var(--card-2); padding: 4px 16px 12px; }
+#billing.billing-page .bill-details .bill-stats { gap: 12px; padding: 4px 12px 16px; }
+#billing.billing-page .bill-details dt, #billing.billing-page .bill-details .bill-note { color: var(--ctl-fg); }
+#billing.billing-page .bill-details dd { font-size: 14px; font-weight: 550; }
+#billing.billing-page .bill-more { margin: 10px 18px; }
+@container (min-width: 931px) {
+  .bp-org-row .bp-cell, #billing .bp-columns > :not(:first-child) { text-align: right; }
+}
+@container (min-width: 741px) {
+  #billingPrices .bp-grid > :nth-child(n+2):nth-child(-n+4) { text-align: right; }
+  #billingPrices .bp-grid > :nth-child(5) { padding-left: 12px; }
+}
+@container (max-width: 930px) {
+  .bp-org-row { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; padding: 16px; }
+  #billing .bp-columns { display: none; }
+  .bp-org-row .bill-org { grid-column: 1/-1; }
+  .bp-actions { grid-column: 1/-1; justify-content: flex-start; gap: 6px; }
+  .bp-org-row .bp-cell small { display: block; margin-bottom: 3px; }
+}
+@container (max-width: 740px) {
+  #billingPrices .bp-columns { display: none; }
+  .bill-price .bp-cell small { display: block; margin-bottom: 3px; }
+  .bp-summary { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .bp-metric { padding: 12px; }
+  .bp-metric strong { font-size: 21px; }
+  .bp-tools { padding: 12px; }
+  .bp-tools .grow { display: none; }
+  .bp-field { width: 100%; }
+  .bp-heading { margin-block: 10px 16px; }
+  .bp-heading h1 { font-size: 20px; }
+  .bp-heading .text { padding-inline: 10px; gap: 5px; }
+  .bp-org-row, #billingPrices .bp-grid:not(.bp-columns) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .bp-model { grid-column: 1/3; }
+  .bill-price .bp-status { grid-column: 1; grid-row: auto; }
+  #billing.billing-page .bill-details { padding: 0 4px 6px; }
+}
+@container (max-width: 420px) {
+  .bp-symbol { width: 24px; height: 24px; border-radius: 7px; }
+  .bp-symbol svg { width: 15px; height: 15px; }
+  .bp-metric { font-size: 12px; }
+  .bp-metric strong { font-size: 18px; }
+  .bp-heading .text { font-size: 12px; }
+  .bp-tools .segs { max-width: 100%; }
+  .bp-tools .segs button { padding-inline: 8px; }
+}

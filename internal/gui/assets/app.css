@@ -596,6 +596,7 @@ body.side-nav #nav button.has-dot.can-fold::after { right: 28px; }
    and Extend fold while the pages are in their home order (navorder.js
    puts .nav-own on, the headings away, for the reader's own) */
 :root[data-nav-shut~="plugins"] body.side-nav #nav > button[data-grouped]:not(.on),
+:root[data-nav-shut~="billing"] body.side-nav #nav:not(.nav-own) > button[data-gl="billing"]:not(.on),
 :root[data-nav-shut~="work"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="work"], button[data-gl="work"] + button[data-plugin-page]):not(.on),
 :root[data-nav-shut~="models"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="models"], button[data-gl="models"] + button[data-plugin-page]):not(.on),
 :root[data-nav-shut~="insights"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="insights"], button[data-gl="insights"] + button[data-plugin-page]):not(.on),

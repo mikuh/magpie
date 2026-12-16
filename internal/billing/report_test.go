@@ -22,6 +22,7 @@ func adminReports(t *testing.T, postgres bool) {
 	}{
 		{"Access", adminAccess},
 		{"DatesAndFilters", reportFilters},
+		{"PlatformReports", platformReports},
 		{"PaginationAndExport", reportPages},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -168,7 +169,7 @@ func reportFilters(t *testing.T) {
 	}))
 	const date = "2024-02-29"
 	day := Filter{From: date, To: date}
-	want := Totals{Calls: 2, Input: 50, Output: 12, Spent: "0.000062", Credited: "2.5"}
+	want := Totals{Count: 3, Calls: 2, Input: 50, Output: 12, Spent: "0.000062", Credited: "2.5"}
 	report, err := AdminReport(token, day, false)
 	check(t, err)
 	if report.Currency != "CNY" || report.More || report.Totals != want || len(report.Entries) != 3 {
@@ -190,10 +191,10 @@ func reportFilters(t *testing.T) {
 		filter Filter
 		want   Totals
 	}{
-		{Filter{Kind: "charge", KeyID: a.ID, From: date, To: date}, Totals{Calls: 1, Input: 10, Output: 5, Spent: "0.000015", Credited: "0"}},
-		{Filter{Kind: "credit"}, Totals{Spent: "0", Credited: "2.5"}},
-		{Filter{KeyID: a.ID, From: date}, Totals{Calls: 2, Input: 14, Output: 8, Spent: "0.000022", Credited: "0"}},
-		{Filter{KeyID: a.ID, To: date}, Totals{Calls: 2, Input: 13, Output: 7, Spent: "0.00002", Credited: "0"}},
+		{Filter{Kind: "charge", KeyID: a.ID, From: date, To: date}, Totals{Count: 1, Calls: 1, Input: 10, Output: 5, Spent: "0.000015", Credited: "0"}},
+		{Filter{Kind: "credit"}, Totals{Count: 1, Spent: "0", Credited: "2.5"}},
+		{Filter{KeyID: a.ID, From: date}, Totals{Count: 2, Calls: 2, Input: 14, Output: 8, Spent: "0.000022", Credited: "0"}},
+		{Filter{KeyID: a.ID, To: date}, Totals{Count: 2, Calls: 2, Input: 13, Output: 7, Spent: "0.00002", Credited: "0"}},
 		{Filter{KeyID: foreign.ID}, Totals{Spent: "0", Credited: "0"}},
 	} {
 		got, err := AdminReport(token, tc.filter, false)
@@ -213,6 +214,62 @@ func reportFilters(t *testing.T) {
 		if _, err := AdminReport(token, Filter{From: date, To: date, BeforeID: cursor}, false); !errors.Is(err, ErrNotFound) {
 			t.Errorf("accepted a cursor outside this report: %v", err)
 		}
+	}
+}
+
+func platformReports(t *testing.T) {
+	org, a, secret := fixture(t)
+	check(t, Credit(org.ID, "1", "private-payment-a", "deposit"))
+	other, err := CreateOrg("second team", "2")
+	check(t, err)
+	b, otherSecret, err := IssueKey(other.ID, "client")
+	check(t, err)
+	check(t, Credit(other.ID, "4", "private-payment-b", ""))
+	for _, k := range []Key{a, b} {
+		id, err := Reserve(k.ID, "acme/chat", 10, 5)
+		check(t, err)
+		check(t, Settle(id, 10, 5))
+	}
+	pending, err := Reserve(a.ID, "acme/chat", 40, 50)
+	check(t, err)
+	check(t, UpdateOrg(other.ID, "renamed", "3", true))
+	check(t, SetPrice(Price{Model: "acme/chat", Input: "5", Output: "6", Factor: "7"}))
+	// Both accounts posted just before local midnight. A new price or
+	// disabled account must not change any posted cost or factor.
+	check(t, transact(write, func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE ledger SET at=$1", time.Date(2024, 2, 29, 15, 59, 59, 999999000, time.UTC).UnixMicro())
+		return err
+	}))
+	filter := Filter{Kind: "charge", From: "2024-02-29", To: "2024-02-29"}
+	report, err := PlatformReport("", filter, false)
+	check(t, err)
+	if len(report.Entries) != 2 || report.More || report.Totals != (Totals{Count: 2, Calls: 2, Input: 20, Output: 10, Spent: "0.000045", Credited: "0"}) {
+		t.Fatalf("all charges: %+v", report)
+	}
+	row := report.Entries[0]
+	if row.OrgID != other.ID || row.OrgName != "renamed" || row.KeyID != b.ID || row.Masked != b.Masked || row.KeyName != b.Name || row.Model != "acme/chat" || row.InputRate != "1" || row.OutputRate != "1" || row.OrgFactor != "2" || row.ModelFactor != "1" || row.Amount != "0.00003" {
+		t.Fatalf("wrong identity or historical price: %+v", row)
+	}
+	excludesSecrets(t, report, secret, otherSecret, pending, "digest")
+	filter.KeyID = b.ID
+	exported, err := PlatformReport("", filter, true)
+	check(t, err)
+	if !slices.Equal(exported.Entries, []Entry{row}) {
+		t.Fatalf("key export: %+v", exported)
+	}
+	none, err := PlatformReport(org.ID, filter, false)
+	check(t, err)
+	if none.Entries == nil || len(none.Entries) != 0 || none.Totals != (Totals{Spent: "0", Credited: "0"}) {
+		t.Fatalf("foreign key matched a scoped report: %+v", none)
+	}
+	credits, err := PlatformReport("", Filter{Kind: "credit"}, false)
+	check(t, err)
+	if credits.Totals != (Totals{Count: 2, Credited: "5", Spent: "0"}) || len(credits.Entries) != 2 || credits.Entries[0].KeyID != "" || credits.Entries[1].Note != "deposit" {
+		t.Fatalf("all credits: %+v", credits)
+	}
+	excludesSecrets(t, credits, "private-payment", "requestID", "masked", "keyName")
+	if _, err = PlatformReport("", Filter{Kind: "credit", BeforeID: row.ID}, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("charge as credit cursor: %v", err)
 	}
 }
 
@@ -237,7 +294,7 @@ func reportPages(t *testing.T) {
 	filter := Filter{Kind: "credit", From: "1970-01-01", To: "1970-01-01"}
 	first, err := AdminReport(token, filter, false)
 	check(t, err)
-	if !first.More || len(first.Entries) != 100 || first.Totals != (Totals{Spent: "0", Credited: "0.000101"}) {
+	if !first.More || len(first.Entries) != 100 || first.Totals != (Totals{Count: 101, Spent: "0", Credited: "0.000101"}) {
 		t.Fatalf("first page: %d entries, totals %+v", len(first.Entries), first.Totals)
 	}
 	next := filter
@@ -259,6 +316,18 @@ func reportPages(t *testing.T) {
 	}
 	if _, err := AdminReport(token, next, true); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("export accepted a pagination cursor: %v", err)
+	}
+	platform, err := PlatformReport("", filter, false)
+	check(t, err)
+	later, err := PlatformReport("", next, false)
+	check(t, err)
+	exported, err := PlatformReport("", filter, true)
+	check(t, err)
+	if !platform.More || len(platform.Entries) != 100 || later.More || len(later.Entries) != 1 || platform.Totals != first.Totals || later.Totals != first.Totals || !slices.Equal(exported.Entries, slices.Concat(platform.Entries, later.Entries)) {
+		t.Fatal("platform pagination or export did not cover the entire filtered period")
+	}
+	if partial, err := PlatformReport("", Filter{Kind: "credit"}, true); !errors.Is(err, ErrExportSize) || len(partial.Entries) != 0 {
+		t.Fatalf("oversized platform export returned %d rows, error %v", len(partial.Entries), err)
 	}
 	if partial, err := AdminReport(token, Filter{}, true); !errors.Is(err, ErrExportSize) || len(partial.Entries) != 0 {
 		t.Fatalf("oversized export returned %d rows, error %v", len(partial.Entries), err)

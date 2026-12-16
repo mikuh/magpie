@@ -19,6 +19,7 @@ type Overview struct {
 // Entry shows actual amounts for posted credits and charges, and estimates
 // for open holds. Rates and factors describe this transaction's price.
 type Entry struct {
+	OrgName     string    `json:"orgName,omitempty"`
 	KeyName     string    `json:"keyName,omitempty"`
 	Masked      string    `json:"masked,omitempty"`
 	ID          string    `json:"id"`
@@ -170,16 +171,22 @@ func HistoryPage(orgID, beforeID string) (Page, error) {
 	return page, nil
 }
 
+const entryColumns = `SELECT l.id,l.org_id,coalesce(l.key_id,''),l.at,l.kind,l.amount,l.note,l.model,l.input,l.output,
+	coalesce(l.input_rate,0),coalesce(l.output_rate,0),coalesce(l.model_factor,0),coalesce(l.org_factor,0),`
+
 func entries(tx *sql.Tx, where string, args ...any) ([]Entry, error) {
-	const columns = `SELECT id,org_id,coalesce(key_id,''),at,kind,amount,coalesce(request_id,''),note,model,input,output,
-		coalesce(input_rate,0),coalesce(output_rate,0),coalesce(model_factor,0),coalesce(org_factor,0) FROM ledger WHERE `
+	return readEntries(tx, entryColumns+"coalesce(l.request_id,''),'','','' FROM ledger l WHERE "+where, args...)
+}
+
+func readEntries(tx *sql.Tx, query string, args ...any) ([]Entry, error) {
 	result := []Entry{}
-	err := each(tx, columns+where, func(rows *sql.Rows) error {
+	err := each(tx, query, func(rows *sql.Rows) error {
 		var e Entry
 		var at, n int64
 		var r rates
-		if err := rows.Scan(&e.ID, &e.OrgID, &e.KeyID, &at, &e.Kind, &n, &e.RequestID, &e.Note,
-			&e.Model, &e.Input, &e.Output, &r.input, &r.output, &r.modelFactor, &r.orgFactor); err != nil {
+		if err := rows.Scan(&e.ID, &e.OrgID, &e.KeyID, &at, &e.Kind, &n, &e.Note,
+			&e.Model, &e.Input, &e.Output, &r.input, &r.output, &r.modelFactor, &r.orgFactor,
+			&e.RequestID, &e.OrgName, &e.KeyName, &e.Masked); err != nil {
 			return err
 		}
 		e.At, e.Amount = time.UnixMicro(at).UTC(), money(n)

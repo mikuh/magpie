@@ -974,8 +974,30 @@ function renderActivity() {
 
 
 magpie.plugin("gateway", (ctx) => {
+  // Dedicated servers put the four operator pages first. The shell also
+  // uses this order for the four always-visible tabs on a phone.
+  const platform = !!window.bootPrefs?.billingAdmin || location.pathname === "/admin/";
+  if (platform) {
+    document.body.classList.add("billing-platform");
+    const nav = document.getElementById("billingNav").content;
+    for (const row of nav.querySelectorAll("button")) {
+      const key = row.dataset.view;
+      const id = { organizations: "billing", pricing: "billingPrices", "billing-usage": "billingUsage", credits: "billingCredits" }[key];
+      const title = row.dataset.heading;
+      const open = async () => {
+        const panel = await import("./billing.js");
+        if (view === key) return panel.openPanel(key, $("#" + id));
+      };
+      ctx.slots.add("page", {
+        key, title, html: `<section class="billing-page" id="${id}"></section>`,
+        open, relang() { if (view === key) return open(); },
+        leave() { return import("./billing.js").then((panel) => panel.leavePanel(key)); },
+      });
+    }
+    document.getElementById("nav").prepend(nav);
+  }
   const refreshBilling = () => {
-    if (!$("#billing").hidden) import("./billing.js").then((m) => m.loadBilling(), statusErr);
+    if (!platform && !$("#billing").hidden) import("./billing.js").then((m) => m.loadBilling(), statusErr);
   };
   const configured = () => {
     callsPage = ctx.config.callsPage || 20;
@@ -1004,8 +1026,9 @@ magpie.plugin("gateway", (ctx) => {
   <section id="gatewayKeys"></section>
 </section>
 <p class="usage-note gw-keys-off" id="gatewayKeysOff" hidden data-t>Gateway keys are for other computers, a tunnel to this one such as Cloudflare Tunnel, and web pages: they are added here once Share on local network is on, or a web page is listed in Settings. Agents on this computer need none.</p>
-<div class="row-head"><button class="fold" id="foldBilling" aria-expanded="false" aria-controls="billing"><span class="label" data-t>Organization billing</span></button></div>
+${platform ? "" : `<div class="row-head"><button class="fold" id="foldBilling" aria-expanded="false" aria-controls="billing"><span class="label" data-t>Organization billing</span></button></div>
 <section class="list" id="billing" hidden></section>
+`}
 <div class="row-head"><button class="fold" id="foldConnect" aria-expanded="true" aria-controls="connect"><span class="label" data-t>Connect</span></button><span class="grow"></span><span class="note" id="connectNote"></span></div>
 <section class="list connect" id="connect"></section>
 <div class="row-head"><button class="fold" id="foldModels" aria-expanded="true" aria-controls="gwModels"><span class="label" data-t>Models</span><span class="note" id="modelsCount"></span></button><span class="grow"></span><button class="text" id="agentsFor" hidden data-t>For agents</button><button class="text" id="copyModels" data-t>Copy all ids</button></div>
@@ -1016,14 +1039,16 @@ magpie.plugin("gateway", (ctx) => {
 <div class="list prefs gw-own" id="gwOwn"></div>
 `,
     mount() {
-      const billing = $("#billing"), fold = $("#foldBilling");
-      fold.append(svg(CHEV_R, 11, 1.6));
-      fold.onclick = () => {
-        billing.hidden = !billing.hidden;
-        fold.setAttribute("aria-expanded", String(!billing.hidden));
-        refreshBilling();
-        backToReader($("#view-gateway"));
-      };
+      if (!platform) {
+        const billing = $("#billing"), fold = $("#foldBilling");
+        fold.append(svg(CHEV_R, 11, 1.6));
+        fold.onclick = () => {
+          billing.hidden = !billing.hidden;
+          fold.setAttribute("aria-expanded", String(!billing.hidden));
+          refreshBilling();
+          backToReader($("#view-gateway"));
+        };
+      }
       $("#foldConnect").append(svg(CHEV_R, 11, 1.6));
       $("#foldConnect").onclick = () => {
         connectFolded = !connectFolded;

@@ -132,7 +132,25 @@ func TestPublicAdminSession(t *testing.T) {
 	r.Header.Set("Origin", "https://other.test")
 	send(r, 0)
 
+	for _, view := range []string{"organizations", "pricing", "billing-usage", "credits", "//other.test?view=pricing"} {
+		want := view
+		if strings.HasPrefix(view, "/") {
+			want = "organizations"
+		}
+		form := send(request("GET", "/admin/?view="+url.QueryEscape(view), ""), 200)
+		if !strings.Contains(form.Body.String(), `name="view" value="`+want+`"`) {
+			t.Fatal("login did not preserve the requested billing page")
+		}
+		r := request("POST", login, password)
+		r.PostForm = url.Values{"password": {password}, "view": {view}}
+		if got := send(r, 303).Header().Get("Location"); got != "/admin/?view="+want {
+			t.Errorf("sign-in redirected to %q, want billing page %q", got, want)
+		}
+	}
 	w := send(request("POST", login, password), 303)
+	if w.Header().Get("Location") != "/admin/?view=organizations" {
+		t.Fatal("sign-in should open organization management by default")
+	}
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 {
 		t.Fatal("expected one administrator session cookie")

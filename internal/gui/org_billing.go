@@ -26,10 +26,37 @@ func billingRoutes(mux *http.ServeMux) {
 		page, err := billing.HistoryPage(q.Get("orgID"), q.Get("beforeID"))
 		billingReply(w, page, err)
 	})
+	mux.HandleFunc("GET /api/billing/report", billingReport)
+	mux.HandleFunc("GET /api/billing/export.csv", billingReport)
 	mux.HandleFunc("POST /api/billing/{action}", func(w http.ResponseWriter, r *http.Request) {
 		result, err := billingAction(w, r)
 		billingReply(w, result, err)
 	})
+}
+
+func billingReport(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["orgID"]) > 1 {
+		billingReply(w, nil, billing.ErrInvalid)
+		return
+	}
+	orgID := q.Get("orgID")
+	q.Del("orgID")
+	filter, err := billing.ParseFilter(q)
+	if err != nil {
+		billingReply(w, nil, err)
+		return
+	}
+	export := strings.HasSuffix(r.URL.Path, "/export.csv")
+	report, err := billing.PlatformReport(orgID, filter, export)
+	if err != nil || !export {
+		billingReply(w, report, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="billing-`+filter.Kind+`.csv"`)
+	report.WriteCSV(w, true)
 }
 
 func billingAction(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -119,6 +146,8 @@ func billingReply(w http.ResponseWriter, result any, err error) {
 		status, code, said = http.StatusConflict, "billing_conflict", "This billing change conflicts with an existing record. Refresh and check the details."
 	case errors.Is(err, billing.ErrNotFound):
 		status, code, said = http.StatusNotFound, "billing_not_found", "Billing record not found"
+	case errors.Is(err, billing.ErrExportSize):
+		status, code, said = http.StatusRequestEntityTooLarge, "billing_export_size", "More than 50,000 entries match. Narrow the date range and try again."
 	case errors.Is(err, billing.ErrDenied):
 		status, code, said = http.StatusForbidden, "billing_denied", "Billing access denied"
 	}

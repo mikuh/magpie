@@ -550,7 +550,7 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			return
 		}
 		if in.Folded == nil || !slices.Contains(navGroups, in.Group) {
-			http.Error(rw, `send "group" (work, models, insights, extend or plugins) and "folded"`, http.StatusBadRequest)
+			http.Error(rw, `send "group" (billing, work, models, insights, extend or plugins) and "folded"`, http.StatusBadRequest)
 			return
 		}
 		s, err := settings.LoadChecked()
@@ -805,7 +805,7 @@ func isHTML(rel string) bool {
 
 // navGroups are the sidebar's groups a heading folds (index.html's
 // data-gl, and Plugins)
-var navGroups = []string{"work", "models", "insights", "extend", "plugins"}
+var navGroups = []string{"billing", "work", "models", "insights", "extend", "plugins"}
 
 // navFolded is what boot.js says is folded: the groups settings.json
 // keeps, in the sidebar's order, a name it doesn't know left out

@@ -1451,6 +1451,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		// A loopback browser can reach this Web page through a tunnel.
 		// Its explicitly configured base lets artifact links follow it.
 		if isWeb(w) {
+			if ownWeb(w) && os.Getenv("MAGPIE_ADMIN_PASSWORD_FILE") != "" {
+				boot["billingAdmin"] = true
+			}
 			if at := ArtifactsAt(); at != "" {
 				boot["artifactWebBase"] = at
 			}

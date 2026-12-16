@@ -13,6 +13,7 @@ const OPEN_VIEWS = ["providers", "plugins", "settings", ...magpie.pages()];
 function keptView() {
   const asked = params.get("view");
   if (asked === "agents" || OPEN_VIEWS.includes(asked)) return asked;
+  if (location.pathname === "/admin/" && OPEN_VIEWS.includes("organizations")) return "organizations";
   let v = "";
   try { v = localStorage.getItem("magpie.lastView") || ""; } catch { /* none kept */ }
   // one gateway mode leaves out, show() makes Providers; one left out of the sidebar isn't reopened

@@ -23454,7 +23454,7 @@ var sideQuery = matchMedia(`(min-width: ${SIDE_AT}px)`);
 // magpie web on a touch screen wider than a phone (an iPad upright is 768
 // to 834): the sidebar, where it had a phone's tab bar
 var tabletQuery = matchMedia("(pointer: coarse) and (min-width: 761px)");
-function sideFits() { return sideQuery.matches || (document.body.classList.contains("web") && tabletQuery.matches); }
+function sideFits() { return document.body.classList.contains("billing-platform") || sideQuery.matches || (document.body.classList.contains("web") && tabletQuery.matches); }
 function sideNav() { return document.body.classList.contains("side-nav"); }
 // the reader's own layout, picked with the title bar's button
 // (toggleSideNav) and kept for the window as a Mac app keeps its sidebar

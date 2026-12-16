@@ -98,7 +98,7 @@ func (a *publicAdmin) wrap(private, page http.Handler) http.Handler {
 		logout := r.URL.Path == "/admin/logout" && r.Method == http.MethodPost
 		if err != nil || !a.signedIn(cookie.Value, logout) {
 			if r.URL.Path == "/admin/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-				showAdminLogin(w, http.StatusOK)
+				showAdminLogin(w, http.StatusOK, r.URL.Query().Get("view"))
 			} else {
 				http.NotFound(w, r)
 			}
@@ -145,11 +145,24 @@ func (a *publicAdmin) accept(r *http.Request) bool {
 	return site == "" || site == "same-origin" || site == "none" || p == "/admin/" && r.Method == http.MethodGet
 }
 
-func showAdminLogin(w http.ResponseWriter, status int) {
+// Keep the destination of a bookmarked billing page across sign-in. The
+// form cannot choose an arbitrary redirect or forward other URL parameters.
+func adminView(view string) string {
+	switch view {
+	case "pricing", "billing-usage", "credits":
+		return view
+	}
+	return "organizations"
+}
+
+func showAdminLogin(w http.ResponseWriter, status int, view string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	w.WriteHeader(status)
-	_ = adminLoginPage.Execute(w, status != http.StatusOK)
+	_ = adminLoginPage.Execute(w, struct {
+		Failed bool
+		View   string
+	}{status != http.StatusOK, adminView(view)})
 }
 
 func setAdminCookie(w http.ResponseWriter, token string, age int) {
@@ -172,16 +185,17 @@ func (a *publicAdmin) login(w http.ResponseWriter, r *http.Request, ip netip.Add
 		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
 	}
+	view := r.PostForm.Get("view")
 	token, status := a.authenticate(ip, r.PostForm.Get("password"), time.Now())
 	switch status {
 	case http.StatusOK:
 		setAdminCookie(w, token, int(adminLifetime/time.Second))
-		http.Redirect(w, r, "/admin/?view=gateway", http.StatusSeeOther)
+		http.Redirect(w, r, "/admin/?view="+adminView(view), http.StatusSeeOther)
 	case http.StatusTooManyRequests:
 		w.Header().Set("Retry-After", "300")
 		http.Error(w, "登录尝试过多，请在 5 分钟后重试。", status)
 	default:
-		showAdminLogin(w, status)
+		showAdminLogin(w, status, view)
 	}
 }
 

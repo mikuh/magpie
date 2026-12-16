@@ -2,9 +2,7 @@ package gateway
 
 import (
 	"embed"
-	"encoding/csv"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -82,14 +80,10 @@ func portalAPI(w http.ResponseWriter, r *http.Request, endpoint string) {
 	case "GET overview":
 		result, err = billing.AdminOverview(secret)
 	case "GET history", "GET export.csv":
-		var f billing.Filter
-		params := map[string]*string{"kind": &f.Kind, "keyID": &f.KeyID, "from": &f.From, "to": &f.To, "beforeID": &f.BeforeID}
-		for key, values := range q {
-			if len(values) != 1 || params[key] == nil || values[0] == "" {
-				portalError(w, r, billing.ErrInvalid)
-				return
-			}
-			*params[key] = values[0]
+		f, parseErr := billing.ParseFilter(q)
+		if parseErr != nil {
+			portalError(w, r, parseErr)
+			return
 		}
 		export := endpoint == "export.csv"
 		var report billing.Report
@@ -97,7 +91,7 @@ func portalAPI(w http.ResponseWriter, r *http.Request, endpoint string) {
 		if export && err == nil {
 			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 			w.Header().Set("Content-Disposition", `attachment; filename="organization-ledger.csv"`)
-			portalCSV(w, report)
+			report.WriteCSV(w, false)
 			return
 		}
 		result = report
@@ -157,32 +151,4 @@ func portalError(w http.ResponseWriter, r *http.Request, err error) {
 		status, message = 413, "导出超过 50,000 条，请缩短日期范围后重试。"
 	}
 	writeJSON(w, status, map[string]string{"error": message})
-}
-
-// Names, notes and model identifiers can come from other users. Keep
-// spreadsheet software from interpreting them as formulas on import.
-func csvText(s string) string {
-	if t := strings.TrimSpace(s); t != "" && strings.ContainsAny(t[:1], "=+-@") {
-		return "'" + s
-	}
-	return s
-}
-
-func portalCSV(w io.Writer, report billing.Report) {
-	_, _ = io.WriteString(w, "\ufeff")
-	c := csv.NewWriter(w)
-	c.UseCRLF = true
-	defer c.Flush()
-	_ = c.Write([]string{"入账时间（北京时间）", "流水 ID", "组织 ID", "类型", "币种", "充值金额", "消费金额", "密钥 ID", "密钥名称", "密钥掩码", "模型", "输入 Token", "输出 Token", "输入单价（每百万 Token）", "输出单价（每百万 Token）", "模型系数", "组织系数", "备注"})
-	for _, e := range report.Entries {
-		kind, credit, charge := "消费", "", e.Amount
-		if e.Kind == "credit" {
-			kind, credit, charge = "充值", e.Amount, ""
-		}
-		if c.Write([]string{e.At.In(billing.Shanghai).Format("2006-01-02 15:04:05.000000"), e.ID, e.OrgID, kind, report.Currency, credit, charge,
-			e.KeyID, csvText(e.KeyName), e.Masked, csvText(e.Model), strconv.FormatInt(e.Input, 10), strconv.FormatInt(e.Output, 10),
-			e.InputRate, e.OutputRate, e.ModelFactor, e.OrgFactor, csvText(e.Note)}) != nil {
-			return
-		}
-	}
 }

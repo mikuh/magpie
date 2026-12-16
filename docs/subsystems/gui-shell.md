@@ -9,8 +9,11 @@ three.
 
 ## Responsibilities and sources of truth
 
-Gateway → [Organization billing](organization-billing.md) loads a separate
-admin panel on demand. `billingRoutes` in
+On servers configured for public administration, the gateway
+[plugin](../../internal/gui/assets/plugins/gateway/client.js) registers four
+[organization billing](organization-billing.md) pages before the other
+sidebar groups. On phones these become the first four tabs. The desktop
+app and other web servers keep their panel on the Gateway page. `billingRoutes` in
 [`org_billing.go`](../../internal/gui/org_billing.go) belongs to the app's
 handler and signed-in web page only. Neither gateway keys nor the gateway
 management API grant access to the platform's billing panel. The panel
@@ -34,7 +37,9 @@ The [login form](../../internal/gui/admin_login.html) posts to
 `/admin/login`. The configured HTTPS origin, client address and browser
 request source are checked before authentication, including Origin on
 writes. Five wrong passwords block that address for five minutes.
-A successful login issues an opaque host-only cookie. Up to 32 sessions
+A successful login issues an opaque host-only cookie and opens organization
+management. A bookmark can select `pricing`, `billing-usage` or `credits` with
+`?view=`. The form and the redirect both use the same allowlist. Up to 32 sessions
 last 12 hours or until POST `/admin/logout` or process exit. Only
 authenticated requests reach the ordinary GUI behind `webOwnPage`.
 Public sessions cannot use the private web link or its passkeys. The

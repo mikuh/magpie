@@ -47,8 +47,14 @@ the same credit. Different organizations can update concurrently.
 
 ## Platform administration
 
-The Gateway page loads [billing.js](../../internal/gui/assets/plugins/gateway/billing.js)
-on demand from [client.js](../../internal/gui/assets/plugins/gateway/client.js).
+On the dedicated web server [client.js](../../internal/gui/assets/plugins/gateway/client.js)
+registers organization management, pricing, usage and top-up history as
+separate pages. [billing.js](../../internal/gui/assets/plugins/gateway/billing.js)
+shares editors and currency checks with the ordinary Gateway section.
+[billing-report.js](../../internal/gui/assets/plugins/gateway/billing-report.js)
+keeps separate filters in memory for charges and credits. Opening a report
+from an organization or key replaces the previous selection. Export uses the
+applied filters across pages and is disabled while changes are pending.
 The desktop handler and authenticated web page register
 [`billingRoutes`](../../internal/gui/org_billing.go). The gateway management
 API and customer endpoints do not expose these handlers. Never distribute
@@ -61,6 +67,8 @@ and expiring sessions. Organization tokens cannot start these sessions.
 | --- | --- |
 | GET `/api/billing` | Backend (`sqlite` or `postgres`), currency, organizations with `adminEnabled`, keys, prices, open holds and the newest 100 posted credits and charges |
 | GET `/api/billing/history?orgID=…&beforeID=…` | Up to 100 posted entries for one organization. Omit the cursor initially, then use the last entry ID. A cursor from another organization is rejected |
+| GET `/api/billing/report` | Require `kind=charge` or `kind=credit`. Optional `orgID`, `from`, `to`, `beforeID` and, for charges, `keyID`. Returns totals across all matches, up to 100 rows and `more` |
+| GET `/api/billing/export.csv` | Same filters without `beforeID`. UTF-8 CSV, HTTP 413 if more than 50,000 rows match |
 | POST `/api/billing/org` | Create with `name, factor`. Include `id, off` to update |
 | POST `/api/billing/admin-rotate` | Issue or replace the portal token for `orgID`. Only this reply contains its secret |
 | POST `/api/billing/admin-revoke` | Revoke portal access for `orgID`. Its inference keys remain unchanged |
@@ -69,6 +77,16 @@ and expiring sessions. Organization tokens cannot start these sessions.
 | POST `/api/billing/price` | Upsert `currency, model, input, output, factor, off` |
 | POST `/api/billing/credit` | Add `amount` in `currency` to `orgID` with unique `requestID` and optional `note`. Replaying the same receipt is safe. Changing its payload returns 409 |
 | POST `/api/billing/resolve` | Supply `id, input, output` for a hold at least 24 hours old after verifying the call has ended. Two zero counts release it |
+
+[`PlatformReport`](../../internal/billing/report.go) treats an omitted or
+empty organization ID as all organizations. Only posted entries count.
+Both dates are inclusive at UTC+8. The cursor must match all filters.
+Totals and entries share one snapshot. Display names and key masks are
+current, prices and factors come from the ledger entry. The shared
+[CSV writer](../../internal/billing/csv.go) guards user-entered text against
+spreadsheet formulas. The platform adds the organization name and preserves
+the portal's existing column order on tenant downloads. The tenant route
+rejects an organization parameter and scopes the query by token.
 
 Platform and portal writes use [`DecodeFields`](../../internal/billing/fields.go)
 to accept a single JSON object up to 8 KiB with unique, known, non-null
@@ -223,7 +241,7 @@ integration tests skip. HTTP tests use local fixtures.
 ```sh
 go test -race -tags nogui ./internal/billing
 go test -tags nogui -run '^$' -bench '^BenchmarkConcurrentBilling$' -benchtime=1024x -count=3 ./internal/billing
-go test -tags nogui ./internal/gateway ./internal/gui -run 'TestOrganization|TestWebOnePort|TestReadOnlyKeyEveryRoute|TestKeySurfacesEveryRoute'
+go test -tags nogui ./internal/gateway ./internal/gui -run 'TestOrganization|TestPublicAdmin|TestWebOnePort|TestReadOnlyKeyEveryRoute|TestKeySurfacesEveryRoute'
 go test -tags nogui ./internal/cli -run TestEveryRouteHasACommandOrIsNamed
-node --test internal/gui/tests/gateway-billing.test.cjs internal/gui/tests/organization-portal.test.cjs
+node --test internal/gui/tests/billing-pages.test.cjs internal/gui/tests/gateway-billing.test.cjs internal/gui/tests/organization-portal.test.cjs
 ```

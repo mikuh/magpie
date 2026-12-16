@@ -12,10 +12,11 @@ function ledgerCurrency(snapshot, expected) {
   return code;
 }
 
-const money = (value) => {
+export function formatMoney(value, currency) {
   const [whole, fraction = ""] = value.split(".");
-  return (data.currency === "CNY" ? "¥" : "$") + whole + "." + fraction.replace(/0+$/, "").padEnd(2, "0");
-};
+  return (currency === "CNY" ? "¥" : "$") + whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "." + fraction.replace(/0+$/, "").padEnd(2, "0");
+}
+const money = (value) => formatMoney(value, data.currency);
 const count = (value) => value.toLocaleString(intlLang());
 
 function button(label, cls, fn) {
@@ -25,10 +26,218 @@ function button(label, cls, fn) {
   return b;
 }
 
+// Platform navigation and the non-dedicated Gateway section share the
+// dialogs, mutation path and currency checks, never an organization token.
+let panel, drill;
+const lists = new Map();
+const glyphs = {
+  refresh: "M13 6A5.5 5.5 0 1 0 13 10M13 2.5V6H9.5",
+  add: "M2 8h12M8 2v12",
+  find: "M11.5 6.5a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM10.2 10.2l4.3 4.3",
+  organizations: "M1 14.5h14M2.5 14.5v-13h7v13M9.5 5h4v9.5M5.5 5h1m-1 3h1m-1 3h1",
+  pricing: "M1.5 1.5h6.2l6.8 6.8-6.2 6.2-6.8-6.8Zm5 3.6a1.4 1.4 0 1 1-2.8 0 1.4 1.4 0 1 1 2.8 0",
+  keys: "M14.5 5.7a4.2 4.2 0 0 1-5.6 4L4 14.5H1.5V12l4.8-4.9a4.2 4.2 0 1 1 8.2-1.4ZM11 5h.1",
+  balance: "M2 3h12a.5.5 0 0 1 .5.5v9a.5.5 0 0 1-.5.5H2a.5.5 0 0 1-.5-.5v-9A.5.5 0 0 1 2 3ZM14.5 6H10a2 2 0 0 0 0 4h4.5M11 8h.1",
+  charge: "M1.5 14h13M3 10.5V7M8 10.5V2M13 10.5V5",
+};
+
+function action(label, cls, shape, fn) {
+  const b = button(t(label), cls, fn);
+  if (shape) b.prepend(svg(glyphs[shape], 15, 1.45));
+  return b;
+}
+
+export function leavePanel(key) {
+  if (panel?.key !== key) return;
+  read++;
+  panel.reports?.leaveReport(panel.body);
+  panel.box.replaceChildren();
+  panel = null;
+}
+
+export async function openPanel(key, box) {
+  if (panel) leavePanel(panel.key);
+  const title = magpie.page(key).title;
+  const header = el("div", "bp-heading"), body = el("div", "bp-body");
+  const reload = action("Refresh", "bill-refresh", "refresh", loadBilling);
+  header.append(el("h1", "", t(title)), el("span", "grow"), reload);
+  if (key === "organizations") header.append(action("Add organization", "bill-add primary", "add", () => orgEditor()));
+  if (key === "pricing") header.append(action("Add price", "bill-add primary", "add", () => priceEditor()));
+  box.replaceChildren(header, body);
+  const kind = { "billing-usage": "charge", credits: "credit" }[key];
+  panel = { key, box, body, kind, filter: drill?.key === key ? drill.filter : undefined };
+  drill = null;
+  const current = panel;
+  // Load model suggestions and the canonical portal address on demand.
+  if (!kind && !providers) loadProviders().catch(statusErr);
+  if (kind) current.reports = await import("./billing-report.js");
+  if (panel === current) return loadBilling();
+}
+
+async function detailsFor(key, orgID, keyID) {
+  drill = { key, filter: { orgID, keyID: keyID || "" } };
+  if (!await show(key)) drill = null;
+}
+
+// Sum decimal strings in millionths. A display total must never round a
+// large balance or decide whether another call may be authorized.
+function totalMoney(field) {
+  let units = 0n;
+  for (const org of data.orgs) {
+    const [whole, fraction = ""] = org[field].split(".");
+    units += BigInt(whole + fraction.padEnd(6, "0"));
+  }
+  const digits = units.toString().padStart(7, "0");
+  return money(digits.slice(0, -6) + "." + digits.slice(-6));
+}
+
+function summary() {
+  const wrap = el("div", "bp-summary");
+  const metric = (shape, label, value) => {
+    const block = el("div", "bp-metric");
+    block.append(el("span", "bp-symbol", svg(glyphs[shape], 18, 1.35)), el("span", "", t(label)), el("strong", "", value));
+    wrap.append(block);
+  };
+  const enabled = new Set(data.orgs.filter((o) => !o.off).map((o) => o.id));
+  metric("organizations", "Organizations", count(data.orgs.length));
+  metric("keys", "Active API keys", count(data.keys.filter((k) => !k.off && enabled.has(k.orgID)).length));
+  metric("balance", "Total available", totalMoney("balance"));
+  metric("charge", "Charged", totalMoney("spent"));
+  return wrap;
+}
+
+function drawPanel() {
+  const { key, body, kind, reports } = panel;
+  if (kind) {
+    const filter = panel.filter;
+    panel.filter = undefined;
+    return reports.renderReport(body, kind, data, filter);
+  }
+  const pricing = key === "pricing";
+  const rows = pricing ? data.prices : data.orgs;
+  const state = lists.get(key) || { search: "", status: "all", limit: 50 };
+  lists.set(key, state);
+  if (state.created) {
+    // A new row can sort past the visible page, including when another
+    // operator added rows since the last read. Check the new snapshot.
+    const name = row => pricing ? row.model : row.name;
+    const index = rows.findIndex(row => name(row) === state.created);
+    state.search = index >= state.limit ? state.created : "";
+    state.status = "all";
+    delete state.created;
+  }
+  const card = el("section", "bp-card"), tools = el("div", "bp-tools");
+  const records = el("div", "bp-records");
+  const field = el("label", "bp-field"), find = el("input", "bill-search");
+  find.type = "search";
+  find.placeholder = pricing ? t("Search by model ID") : t("Search organizations or API keys");
+  find.setAttribute("aria-label", find.placeholder);
+  find.value = state.search;
+  field.append(svg(glyphs.find, 15), find);
+  const byOrg = new Map();
+  if (!pricing) for (const k of data.keys) {
+    if (!byOrg.has(k.orgID)) byOrg.set(k.orgID, []);
+    byOrg.get(k.orgID).push(k);
+  }
+  function render() {
+    const q = state.search.trim().toLowerCase();
+    const matches = rows.filter((r) => {
+      if (state.status !== "all" && !!r.off !== (state.status === "off")) return false;
+      if (!q || (pricing ? r.model : r.name).toLowerCase().includes(q)) return true;
+      return !pricing && byOrg.get(r.id)?.some((k) => (k.name + " " + k.masked).toLowerCase().includes(q));
+    });
+    if (!matches.length) {
+      const empty = el("div", "bp-empty");
+      empty.append(svg(rows.length ? glyphs.find : glyphs[key], 32, 1.1),
+        el("strong", "", rows.length ? t("No matching records") : pricing ? t("No prices yet") : t("No organizations yet")),
+        el("p", "", rows.length ? t("Try another name or status.") : pricing ? priceHint() : t("Each organization's API keys share its prepaid balance. Set model prices and add funds before use.")));
+      records.replaceChildren(empty);
+      return;
+    }
+    const cols = pricing ? ["Model id", "Input", "Output", "Cost factor", "Status", ""] :
+      ["Organizations", "Balance", "Calls", "Tokens", "Charged", ""];
+    const head = el("div", "bp-columns bp-grid");
+    for (const col of cols) head.append(el("span", "", col ? t(col) : ""));
+    const nodes = [head];
+    const shown = matches.slice(0, state.limit);
+    for (const r of shown) {
+      if (pricing) nodes.push(priceRow(r));
+      else {
+        const row = organizationRow(r, byOrg.get(r.id) || [], render);
+        nodes.push(row);
+        if (selected === r.id) nodes.push(orgDetails(r, byOrg.get(r.id) || []));
+      }
+    }
+    if (matches.length > shown.length) nodes.push(button(t("Load more"), "bill-more", () => { state.limit += 50; render(); }));
+    records.replaceChildren(...nodes);
+  }
+  find.oninput = () => { state.search = find.value; state.limit = 50; render(); };
+  const choices = [["all", t("All")], ["on", t("Enabled")], ["off", t("disabled")]];
+  const filter = segs(choices, state.status, (value) => { state.status = value; state.limit = 50; render(); });
+  tools.append(field, el("span", "grow"), filter);
+  card.append(tools, records);
+  body.replaceChildren();
+  if (!pricing) body.append(summary());
+  else body.append(el("p", "bp-tip", priceHint()));
+  body.append(card);
+  const backend = data.backend === "postgres" ? "PostgreSQL" : data.backend === "sqlite" ? "SQLite" : t("Unknown");
+  body.append(el("p", "bp-source", [t("Billing database"), backend, data.currency].join(" · ")));
+  render();
+}
+
+function cell(label, value, cls = "") {
+  const c = el("span", "bp-cell " + cls);
+  c.append(el("small", "", t(label)), el("span", "", value));
+  return c;
+}
+
+function priceRow(p) {
+  const row = el("div", "bp-grid bill-price");
+  row.append(el("code", "bp-model", p.model), cell("Input", money(p.input)), cell("Output", money(p.output)),
+    cell("Cost factor", "×" + p.factor), stateLabel(p.off), button(t("Edit"), "", () => priceEditor(p)));
+  return row;
+}
+
+function stateLabel(off) {
+  return el("span", "bp-status" + (off ? " off" : ""), off ? t("disabled") : t("Enabled"));
+}
+
+function organizationRow(org, keys, render) {
+  const open = selected === org.id;
+  const row = el("div", "bp-grid bp-org-row" + (open ? " is-open" : ""));
+  const who = el("button", "bill-org");
+  who.type = "button";
+  who.setAttribute("aria-expanded", String(open));
+  const identity = el("span", "bp-identity");
+  const label = el("strong", "own-name", org.name);
+  const info = [t("API keys") + " " + count(keys.length), "×" + org.factor];
+  identity.append(label, el("small", "", info.join(" · ")));
+  if (org.off) identity.append(stateLabel(true));
+  who.append(svg(CHEV_R, 12), identity);
+  who.onclick = () => {
+    const index = [...row.parentNode.querySelectorAll(".bill-org")].indexOf(who);
+    selected = open ? null : org.id;
+    render();
+    panel.body.querySelectorAll(".bill-org")[index]?.focus(NO_SCROLL);
+  };
+  const actions = el("div", "bp-actions");
+  actions.append(button(t("Add funds"), "bill-credit", () => creditEditor(org)),
+    button(t("Create key"), "bill-issue", () => keyEditor(org)),
+    button(t("Show usage"), "bill-open-usage", () => detailsFor("billing-usage", org.id)));
+  const tokens = cell("Tokens", count(org.input + org.output));
+  tokens.title = t("Input tokens") + " " + count(org.input) + " · " + t("Output tokens") + " " + count(org.output);
+  row.append(who, cell("Balance", money(org.balance), "bill-balance"), cell("Calls", count(org.calls)), tokens,
+    cell("Charged", money(org.spent)), actions);
+  return row;
+}
+
 export async function loadBilling() {
   if (writing) return;
-  const box = $("#billing"), n = ++read;
+  const current = panel, box = current?.body || $("#billing"), n = ++read;
+  if (current?.kind && !current.reports) return;
   if (!box || box.hidden) return;
+  const add = current?.box.querySelector(".bill-add");
+  if (add) add.disabled = true;
   box.setAttribute("aria-busy", "true");
   if (!box.childElementCount) box.append(el("p", "bill-note", t("Loading…")));
   try {
@@ -36,7 +245,10 @@ export async function loadBilling() {
     if (n !== read) return;
     data = null;
     data = { ...result, currency: ledgerCurrency(result) };
-    draw();
+    if (current) {
+      drawPanel();
+      if (add) add.disabled = false;
+    } else draw();
   } catch (err) {
     if (n !== read) return;
     const why = el("div", "bill-bar bill-err", t(err.message));
@@ -55,6 +267,10 @@ async function change(action, body) {
   try {
     const result = await api("billing/" + action, body);
     if (result.org) selected = result.org.id;
+    if (result.org && lists.has("organizations")) lists.get("organizations").created = result.org.name;
+    if (action === "price" && lists.has("pricing") && !data.prices.some(p => p.model === body.model)) {
+      lists.get("pricing").created = body.model;
+    }
     return result;
   } finally {
     writing = false;
@@ -121,19 +337,23 @@ function stats(item) {
   return totals;
 }
 
-function orgDetails(org) {
+function orgDetails(org, matchingKeys) {
   const panel = el("div", "bill-details"), actions = el("div", "bill-bar");
   const own = (x) => x.orgID === org.id;
-  const keys = data.keys.filter(own);
+  const keys = matchingKeys || data.keys.filter(own);
   const keyNames = new Map(keys.map((k) => [k.id, k.name + " · " + k.masked]));
   const pending = el("span", "grow", t("{amount} reserved", { amount: money(org.held) }));
   if (Number(org.debt) > 0) pending.append(el("span", "bill-off", " · " + t("{amount} outstanding", { amount: money(org.debt) })));
-  actions.append(pending, button(t("Edit"), "bill-edit-org", () => orgEditor(org)),
-    button(t("Add funds"), "bill-credit", () => creditEditor(org)), button(t("Create key"), "bill-issue", () => keyEditor(org)));
-  panel.append(actions, el("p", "bill-note", t("Chat Completions, Responses and Messages support stateless text and client-side functions over HTTP. Subscription accounts are excluded. Input includes cached tokens.")));
+  actions.append(pending, button(t("Edit"), "bill-edit-org", () => orgEditor(org)));
+  if (matchingKeys) {
+    actions.append(button(t("Top-up history"), "bill-open-credits", () => detailsFor("credits", org.id)));
+    panel.append(actions, stats(org));
+  } else actions.append(button(t("Add funds"), "bill-credit", () => creditEditor(org)), button(t("Create key"), "bill-issue", () => keyEditor(org)));
+  if (!matchingKeys) panel.append(actions, el("p", "bill-note", t("Chat Completions, Responses and Messages support stateless text and client-side functions over HTTP. Subscription accounts are excluded. Input includes cached tokens.")));
   for (const key of keys) {
     const row = el("div", "row bill-key" + (key.off ? " off" : ""));
     row.append(el("span", "name own-name", key.name), el("code", "", key.masked), el("span", "grow"));
+    if (matchingKeys) row.append(button(t("Show usage"), "bill-open-usage", () => detailsFor("billing-usage", org.id, key.id)));
     if (key.off) row.append(el("span", "bill-off", t("disabled")));
     row.append(button(key.off ? t("Enable") : t("Disable"), "", async (ev) => {
       const b = ev.currentTarget;
@@ -337,7 +557,8 @@ function keyEditor(org) {
 // Use the configured gateway, including a public proxy's path prefix.
 // The operator's page may be on a different port and has a private URL.
 function portalAddress() {
-  const g = providers.gateway, url = (g.publicURL || g.url) + "/organization/";
+  const g = providers?.gateway;
+  const url = (g?.publicURL || (location.pathname === "/admin/" ? location.origin : g?.url || "")) + "/organization/";
   const row = el("div", "bill-portal");
   row.append(el("code", "", url), copyBtn(url, t("Organization portal")));
   return row;
@@ -364,7 +585,7 @@ function showSecret({ key, secret }, adminTitle) {
       : t("Copy this key now. You won't be able to see it again.")), value);
   if (adminTitle) {
     ed.append(el("p", "lib-confirm", t("Organization portal")), portalAddress());
-    if (!providers.gateway.publicURL) ed.append(el("p", "lib-confirm", t("For remote access, use your public HTTPS gateway address with /organization/.")));
+    if (!providers?.gateway?.publicURL && location.pathname !== "/admin/") ed.append(el("p", "lib-confirm", t("For remote access, use your public HTTPS gateway address with /organization/.")));
   }
   ed.append(bar);
   confirmAsk = ed;

@@ -1,0 +1,280 @@
+// Platform-only pages. Use the same boot flag as a private administrator
+// opening the dedicated billing instance, with all requests served here.
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const { test } = require("node:test");
+const { chromium, webkit } = require("playwright");
+const { fixture } = require("./fixtures/caller-keys.cjs");
+const { openPage, reach, recordNavigationErrors } = require("./reader.cjs");
+
+const views = ["organizations", "pricing", "billing-usage", "credits"];
+const base = "http://magpie.test/?view=";
+const csv = "\uFEFF流水号,组织,金额\r\n" + Array.from({ length: 101 }, (_, i) => `charge-${i + 1},Acme,0.000001\r\n`).join("");
+const date = "2026-07-01";
+const period = { from: date, to: date };
+
+function billing(events) {
+  const stats = { spent: "0.000101", input: 1010, output: 202, calls: 101 };
+  const acme = { id: "acme", name: "Acme", balance: "25", held: "0", debt: "0", off: false, factor: "1.2", ...stats };
+  const other = { ...acme, id: "other", name: "Bravo", spent: "0", input: 0, output: 0, calls: 0 };
+  const key = { id: "dev", orgID: acme.id, name: "Project Alpha", masked: "sk-magpie-org-…abcd12", off: false, ...stats };
+  const keys = [key, { ...key, orgID: other.id, id: "ops", name: "Ops", masked: "sk-magpie-org-…cdef34", spent: "0", input: 0, output: 0, calls: 0 }];
+  const view = { backend: "postgres", currency: "CNY", orgs: [acme, other], keys, entries: [], holds: [], prices: [] };
+  const info = { orgID: acme.id, orgName: acme.name, at: "2026-06-30T16:40:02Z" };
+  const charge = { ...info, kind: "charge", keyID: key.id, keyName: key.name, masked: key.masked, model: "relay/m",
+    input: 10, output: 2, amount: "0.000001", inputRate: "0.025", outputRate: "0.125", orgFactor: "1.2", modelFactor: "0.75" };
+  const charges = Array.from({ length: 101 }, (_, i) => ({ ...charge, id: "charge-" + (i + 1) }));
+  const credit = { ...info, id: "credit-1", kind: "credit", amount: "125.000001", note: "入账 <invoice>" };
+  return async route => {
+    const request = route.request(), url = new URL(request.url());
+    const query = Object.fromEntries(url.searchParams), action = url.pathname.slice("/api/billing".length);
+    const body = request.postDataJSON();
+    events.push({ action, query, body });
+    const json = result => route.fulfill({ json: result });
+    switch (action) {
+      case "": return json(view);
+      case "/org": {
+        const org = { ...other, ...body, id: "new" };
+        // Concurrent additions put the new organization past the first 50.
+        for (let i = 0; i < 50; i++) view.orgs.push({ ...other, id: "id-" + i, name: "Group " + i });
+        view.orgs.push(org);
+        return json({ org });
+      }
+      case "/price":
+        view.prices.push(body);
+        return json({ ok: true });
+      case "/report": {
+        const creditOnly = query.kind === "credit";
+        const empty = query.orgID === other.id;
+        const rows = empty ? [] : creditOnly ? [credit] : charges;
+        const start = query.beforeID ? rows.findIndex(e => e.id === query.beforeID) + 1 : 0;
+        const totals = { count: rows.length, calls: 0, spent: "0", input: 0, output: 0, credited: "0" };
+        if (!empty) Object.assign(totals, creditOnly ? { credited: credit.amount } : stats);
+        return json({ currency: view.currency, totals, entries: rows.slice(start, start + 100), more: rows.length > start + 100 });
+      }
+      case "/export.csv":
+        if (query.kind === "credit") return route.fulfill({ status: 413, json: { code: "billing_export_size", error: "Narrow the export range" } });
+        return route.fulfill({ contentType: "text/csv; charset=utf-8", body: csv });
+      default: throw new Error(action);
+    }
+  };
+}
+
+async function open(t, engine, view, compact = false) {
+  const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+  t.after(() => browser.close());
+  const errors = [], events = [];
+  const page = await browser.newPage({
+    viewport: { width: compact ? 390 : 1200, height: 880 }, reducedMotion: "reduce",
+    timezoneId: "America/New_York", colorScheme: compact ? "dark" : "light", hasTouch: compact,
+  });
+  page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(60000);
+  recordNavigationErrors(page, engine, errors);
+  await page.route("**/*", fixture(compact ? "zh" : "en", compact ? "dark" : "light", [], { web: true, billingAdmin: true }));
+  await page.route("**/api/billing**", billing(events));
+  await page.goto(base + view);
+  await page.locator("#view-" + view).waitFor();
+  const last = action => events.filter(e => e.action === "/" + action).at(-1);
+  return { page, errors, events, last };
+}
+
+async function click(page, button) {
+  await reach(page, button);
+  await button.click();
+}
+
+async function pick(page, report, field, name) {
+  await click(page, report.locator(".br-" + field));
+  await page.locator(".proto-menu .pm-item").filter({ hasText: name }).click();
+}
+
+async function narrowFits(page, report) {
+  assert.ok(await report.evaluate(e => e.scrollWidth <= e.clientWidth + 1 && e.closest(".view").scrollWidth <= e.closest(".view").clientWidth + 1));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+}
+
+for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"]) {
+  test(`${engine}: the platform sidebar leads to independent pricing and organization pages`, async t => {
+    const { page, last, errors } = await open(t, engine, "organizations");
+    const orgs = page.locator("#billing"), prices = page.locator("#billingPrices"), editor = page.locator("#modal .bill-edit");
+    await orgs.locator(".bill-org").first().waitFor();
+    const links = page.locator("#side #nav button[data-view]:visible");
+    assert.deepEqual(await links.evaluateAll(items => items.slice(0, 4).map(b => b.dataset.view)), views);
+    assert.deepEqual(await orgs.locator(".bp-metric strong").allTextContents(), ["2", "2", "¥50.00", "¥0.000101"]);
+    assert.equal(await page.locator("#status.err").count(), 0);
+    await openPage(page, "pricing");
+    assert.equal(new URL(page.url()).searchParams.get("view"), "pricing");
+    assert.ok(!await orgs.isVisible());
+    await click(page, prices.locator(".bill-add"));
+    await editor.locator(".bill-pick").click();
+    await page.locator(".proto-menu .pm-item").getByText("relay/m", { exact: true }).click();
+    await editor.locator('[name="input"]').fill("0.000001");
+    await editor.locator('[name="output"]').fill("4.05");
+    await editor.locator('[name="factor"]').fill("0.75");
+    await editor.locator(".bar .primary").click();
+    await prices.locator(".bill-price").filter({ hasText: "relay/m" }).waitFor();
+    assert.deepEqual(last("price").body, { model: "relay/m", input: "0.000001", output: "4.05", factor: "0.75", currency: "CNY", off: false });
+    await page.reload();
+    await prices.getByText("¥0.000001", { exact: false }).first().waitFor();
+    await prices.locator(".bill-search").fill("other/model");
+    await prices.locator(".bill-price").waitFor({ state: "hidden" });
+    await prices.locator(".bill-search").fill("relay");
+    await prices.locator(".bill-price").waitFor();
+    await openPage(page, "organizations");
+    assert.ok(!await prices.isVisible());
+    await click(page, orgs.locator(".bill-add"));
+    await editor.locator('[name="name"]').fill("New team");
+    await editor.locator('[name="factor"]').fill("1.1");
+    await editor.locator(".bar .primary").click();
+    await orgs.locator(".bill-org").filter({ hasText: "New team" }).waitFor();
+    assert.equal(await orgs.locator(".bill-search").inputValue(), "New team");
+    assert.deepEqual(last("org").body, { name: "New team", factor: "1.1", off: false });
+    await openPage(page, "gateway");
+    await page.locator("#gatewayKeysOff").waitFor();
+    assert.ok(!await page.locator("#foldBilling").isVisible());
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: opening a statement from an organization or key replaces the previous filters`, async t => {
+    const { page, last, errors } = await open(t, engine, "organizations");
+    const orgs = page.locator("#billing"), usage = page.locator('.billing-report[data-kind="charge"]');
+    const chooseTeam = async () => {
+      await orgs.locator(".bill-search").fill("acme");
+      await orgs.locator(".bill-org").nth(1).waitFor({ state: "hidden" });
+      await orgs.locator(".bill-org").waitFor();
+      assert.doesNotMatch(await orgs.innerText(), /Bravo/);
+    };
+    await chooseTeam();
+    await click(page, orgs.locator(".bill-org"));
+    await click(page, orgs.locator(".bill-key .bill-open-usage"));
+    await usage.locator(".br-entry").first().waitFor();
+    assert.deepEqual(last("report").query, { kind: "charge", orgID: "acme", keyID: "dev" });
+    await usage.locator('input[name="from"]').fill(date);
+    await click(page, usage.locator(".br-apply"));
+    await usage.locator(".br-export:enabled").waitFor();
+    assert.equal(last("report").query.from, date);
+    await openPage(page, "organizations");
+    await chooseTeam();
+    await click(page, orgs.locator(".bill-open-usage").first());
+    await usage.locator(".br-entry").first().waitFor();
+    assert.deepEqual(last("report").query, { kind: "charge", orgID: "acme" });
+    assert.equal(await usage.locator('input[name="from"]').inputValue(), "");
+    await openPage(page, "organizations");
+    await chooseTeam();
+    if (!await orgs.locator(".bill-open-credits").isVisible()) await click(page, orgs.locator(".bill-org"));
+    await click(page, orgs.locator(".bill-open-credits"));
+    await page.locator('.billing-report[data-kind="credit"] .br-entry').waitFor();
+    assert.deepEqual(last("report").query, { kind: "credit", orgID: "acme" });
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: charge filters, historical rates, all-page totals and full CSV from the last page`, async t => {
+    const { page, last, errors } = await open(t, engine, "billing-usage");
+    const report = page.locator('.billing-report[data-kind="charge"]');
+    const first = report.locator(".br-entry").first();
+    await first.waitFor();
+    assert.deepEqual(last("report").query, { kind: "charge" });
+    await pick(page, report, "org", "Acme");
+    await click(page, report.locator(".br-key"));
+    const menu = page.locator(".proto-menu");
+    assert.doesNotMatch(await menu.textContent(), /Ops/);
+    await menu.locator(".pm-item").filter({ hasText: "Project Alpha" }).click();
+    await report.locator('input[name="from"]').fill(date);
+    await report.locator('input[name="to"]').fill(date);
+    assert.ok(await report.locator(".br-export").isDisabled());
+    assert.ok(await report.locator(".br-next").isDisabled());
+    await click(page, report.locator(".br-apply"));
+    await report.locator(".br-next:enabled").waitFor();
+    const filter = { kind: "charge", orgID: "acme", keyID: "dev", ...period };
+    assert.deepEqual(last("report").query, filter);
+    assert.equal(await report.locator(".br-entry").count(), 100);
+    assert.match(await first.textContent(), /Acme/);
+    assert.match(await first.textContent(), /Project Alpha/);
+    assert.match(await first.textContent(), /relay\/m/);
+    assert.match(await first.textContent(), /−¥0\.000001/);
+    assert.match(await first.locator(".br-time").textContent(), /07\/01\/2026/, "reporting date follows Shanghai even in New York");
+    await click(page, first.locator(".br-details"));
+    const rates = report.locator(".br-rates:visible").first();
+    for (const value of ["0.025", "0.125", "1.2", "0.75"]) assert.ok((await rates.textContent()).includes(value));
+    // One long wheel movement brings the pager into view below all 100 rows.
+    await page.mouse.wheel(0, 20000);
+    await click(page, report.locator(".br-next"));
+    await report.getByText("charge-101", { exact: false }).first().waitFor();
+    assert.equal(await report.locator(".br-entry").count(), 1);
+    assert.deepEqual(last("report").query, { ...filter, beforeID: "charge-100" });
+    const total = field => report.locator(`.br-total[data-field="${field}"] dd`).textContent();
+    assert.equal(await total("calls"), "101");
+    assert.equal(await total("input"), "1,010");
+    assert.equal(await total("output"), "202");
+    assert.match(await total("spent"), /0\.000101/);
+    const exportButton = report.locator(".br-export");
+    await reach(page, exportButton);
+    const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+    assert.equal(await fs.readFile(await download.path(), "utf8"), csv);
+    assert.deepEqual(last("export.csv").query, filter, "exports must not carry a page cursor");
+    await click(page, report.locator(".br-prev"));
+    await report.locator(".br-next:enabled").waitFor();
+    assert.deepEqual(last("report").query, filter);
+    await page.mouse.wheel(0, -20000);
+    await pick(page, report, "org", "Bravo");
+    await click(page, report.locator(".br-apply"));
+    await report.locator(".br-empty").waitFor();
+    assert.deepEqual(last("report").query, { kind: "charge", orgID: "other", ...period }, "changing organizations clears the old key");
+    assert.ok(!await first.isVisible());
+    await click(page, report.locator(".br-reset"));
+    await first.waitFor();
+    assert.deepEqual(last("report").query, { kind: "charge" });
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine} zh: narrow dark credits page keeps funding separate and explains rejected exports`, async t => {
+    const { page, last, errors, events } = await open(t, engine, "credits", true);
+    const report = page.locator('.billing-report[data-kind="credit"]');
+    const credit = report.locator(".br-entry");
+    await credit.waitFor();
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    const tabs = page.locator("#nav button[data-view]:visible");
+    assert.deepEqual(await tabs.evaluateAll(items => items.slice(0, 4).map(b => b.dataset.view)), views);
+    assert.deepEqual(last("report").query, { kind: "credit" });
+    assert.equal(await report.locator(".br-key:visible").count(), 0);
+    assert.match(await credit.textContent(), /入账 <invoice>/);
+    assert.match(await credit.textContent(), /\+¥125\.000001/);
+    assert.match(await report.locator('.br-total[data-field="credited"] dd').textContent(), /125\.000001/);
+    assert.doesNotMatch(await report.textContent(), /relay\/m|Project Alpha/);
+    await narrowFits(page, report);
+    await pick(page, report, "org", "Acme");
+    await report.locator('input[name="from"]').fill("2026-07-02");
+    await report.locator('input[name="to"]').fill(date);
+    const before = events.length;
+    await click(page, report.locator(".br-apply"));
+    await report.locator(".br-error").waitFor();
+    assert.match(await report.locator(".br-error").textContent(), /开始日期/);
+    assert.equal(events.length, before, "an inverted date range never reaches the ledger");
+    await report.locator('input[name="from"]').fill(date);
+    await click(page, report.locator(".br-apply"));
+    await report.locator(".br-export:enabled").waitFor();
+    const filter = { kind: "credit", orgID: "acme", ...period };
+    assert.deepEqual(last("report").query, filter);
+    await click(page, report.locator(".br-export"));
+    await report.locator(".br-error").waitFor();
+    assert.match(await report.locator(".br-error").textContent(), /缩小日期范围/);
+    assert.deepEqual(last("export.csv").query, filter);
+    assert.ok(await credit.isVisible());
+    await narrowFits(page, report);
+    await openPage(page, "billing-usage");
+    const usage = page.locator('.billing-report[data-kind="charge"]');
+    await usage.locator(".br-entry").first().waitFor();
+    await narrowFits(page, usage);
+    await openPage(page, "organizations");
+    const orgs = page.locator("#billing");
+    await click(page, orgs.locator(".bill-org").first());
+    await orgs.locator(".bill-key").waitFor();
+    await narrowFits(page, orgs);
+    await openPage(page, "pricing");
+    const prices = page.locator("#billingPrices");
+    await prices.locator(".bill-search").waitFor();
+    await narrowFits(page, prices);
+    assert.deepEqual(errors, []);
+  });
+}
