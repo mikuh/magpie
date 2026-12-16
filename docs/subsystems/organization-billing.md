@@ -72,7 +72,8 @@ and expiring sessions. Organization tokens cannot start these sessions.
 | POST `/api/billing/org` | Create with `name, factor`. Include `id, off` to update |
 | POST `/api/billing/admin-rotate` | Issue or replace the portal token for `orgID`. Only this reply contains its secret |
 | POST `/api/billing/admin-revoke` | Revoke portal access for `orgID`. Its inference keys remain unchanged |
-| POST `/api/billing/key` | Issue with `orgID, name`. Only this reply contains the 256-bit secret |
+| POST `/api/billing/key` | Issue with `orgID, name`. Returns the masked key and the new secret |
+| POST `/api/billing/key-reveal` | Supply only `id` in a JSON body. Returns only `secret` for a recoverable key |
 | POST `/api/billing/key-state` | Toggle a key with `id, off` |
 | POST `/api/billing/price` | Upsert `currency, model, input, output, factor, off` |
 | POST `/api/billing/credit` | Add `amount` in `currency` to `orgID` with unique `requestID` and optional `note`. Replaying the same receipt is safe. Changing its payload returns 409 |
@@ -98,6 +99,34 @@ An omitted or unknown currency returns 400. A recognized code that differs
 from the ledger returns 409, including on a replay. Organizations aggregate
 their keys, including disabled ones. Keys store no cleartext secret. Replace one by issuing a new
 key, switching clients and disabling the old one.
+
+### Copying an organization API key
+
+[`issueKey`](../../internal/billing/organizations.go) generates a fresh
+128-bit ID. [`deriveKey`](../../internal/billing/key_copy.go) uses HMAC-SHA256
+over a versioned domain, the organization ID and the key ID. The result is
+encoded as `sk-org-` plus 64 hex digits. Only the digest and mask reach
+the database. On explicit copy, the service derives the same value and
+checks the stored digest before returning it. Normal authentication never
+needs the server key file. The `copyable` field distinguishes new keys
+from older random keys, whose original values cannot be recovered.
+
+The configured `MAGPIE_BILLING_KEY_FILE` contains 32 random bytes in hex.
+Without that setting the first issuance creates a private `billing.key` in
+the configuration directory. Use the same file across all nodes and keep a
+separate protected backup. Issuance checks an existing derived key before
+adding another. A missing or mismatched file blocks copying and issuance
+on a ledger with derived keys. Restore the original file. A database dump
+alone cannot restore this capability. SQLite serializes issuance in its
+write transaction. PostgreSQL takes an advisory transaction lock for issuance.
+
+Both copy endpoints require JSON and return `Cache-Control: no-store`.
+A missing, legacy or out-of-scope key returns 404. The portal uses
+`AdminRevealKey` and derives scope exclusively from its administrator token.
+Copying a disabled key leaves it disabled. Neither endpoint can recover
+a portal token. The UIs send only a key ID, copy locally and offer manual
+selection when clipboard access fails. See the [ledger tests](../../internal/billing/key_copy_test.go)
+and [portal checks](../../internal/gateway/organization_portal_test.go).
 
 ## Organization portal
 
@@ -126,7 +155,8 @@ funds, factors, portal tokens or open holds.
 | Route under `/organization/api/` | Contract |
 | --- | --- |
 | GET `overview` | One organization, its currency, all its keys and lifetime totals |
-| POST `key` | JSON `name`. Returns the key and its secret once |
+| POST `key` | JSON `name`. Returns the key and its secret |
+| POST `key-reveal` | JSON `id`. Copies a recoverable key in this organization only |
 | POST `key-state` | JSON `id, off`. A key outside this organization returns 404 |
 | GET `history` | Up to 100 posted entries, newest first. Use the last ID as `beforeID` when `more` is true. Totals cover the full filter |
 | GET `export.csv` | All matching entries without a cursor. Over 50,000 returns 413 before writing the CSV |
@@ -141,7 +171,7 @@ key names, model IDs and notes with an apostrophe.
 ## Request and settlement
 
 1. [`identifyCaller`](../../internal/gateway/lan.go) recognizes
-   `sk-magpie-org-` credentials before ordinary keys. Invalid or disabled
+   `sk-org-` and legacy `sk-magpie-org-` credentials before ordinary keys. Invalid or disabled
    organization credentials fail even on loopback. The
    [identity](../../internal/access/access.go) carries the organization
    and key IDs. The credential, client session and local agent overrides

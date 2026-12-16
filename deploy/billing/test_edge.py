@@ -22,7 +22,7 @@ READ = (
     "/organization/api/export.csv?kind=credit&from=2026-01-01", "/v1/models",
 )
 WRITE = (
-    "/organization/api/key", "/organization/api/key-state",
+    "/organization/api/key", "/organization/api/key-state", "/organization/api/key-reveal",
     "/v1/chat/completions", "/v1/messages", "/v1/responses",
 )
 
@@ -176,6 +176,7 @@ class Edge(unittest.TestCase):
             ("POST", "/admin/login"), ("GET", "/admin/api/state"),
             ("GET", "/api/settings?filter=a%2Fb&n=2"),
             ("HEAD", "/api/state"), ("POST", "/api/billing/org"),
+            ("POST", "/api/billing/key-reveal"),
         ):
             with self.subTest(method=method, path=path):
                 h = headers.copy()

@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yetone/magpie/internal/billing"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/provider"
@@ -33,12 +34,12 @@ func Managed(secret string) bool {
 	return strings.HasPrefix(secret, legacyLANPrefix)
 }
 
-// Named: secret has a named gateway key's form (sk-magpie-…), or is the
+// Named: secret has a named gateway or organization key's form, or is the
 // key's own value a user gave it (Change.Secret), so a request from this
 // computer with one is counted and limited as that key, as a sk-magpie-
 // key is.
 func Named(secret string) bool {
-	if Managed(secret) {
+	if Managed(secret) || billing.HasKeyPrefix(secret) {
 		return true
 	}
 	if secret == "" {
@@ -97,6 +98,9 @@ func ownSecret(secret string, keys []Key) (string, error) {
 		if c := secret[i]; c <= ' ' || c > '~' {
 			return "", errors.New("A key can have only letters, digits and ASCII symbols, no spaces")
 		}
+	}
+	if billing.HasKeyPrefix(secret) && !Managed(secret) {
+		return "", errors.New("The sk-org- prefix is reserved for organization keys")
 	}
 	if strings.HasPrefix(secret, legacyLANPrefix) {
 		return "", errors.New("A key of your own can't start with sk-magpie-: leave the key empty and magpie makes one")

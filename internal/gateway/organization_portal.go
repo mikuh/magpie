@@ -95,6 +95,20 @@ func portalAPI(w http.ResponseWriter, r *http.Request, endpoint string) {
 			return
 		}
 		result = report
+	case "POST key-reveal":
+		typ, _, parseErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if parseErr != nil || typ != "application/json" || len(r.Header.Values("Content-Type")) != 1 || r.URL.RawQuery != "" {
+			portalError(w, r, billing.ErrInvalid)
+			return
+		}
+		var id string
+		if !billing.DecodeFields(w, r, map[string]any{"id": &id}) || strings.TrimSpace(id) == "" {
+			portalError(w, r, billing.ErrInvalid)
+			return
+		}
+		var revealed string
+		revealed, err = billing.AdminRevealKey(secret, id)
+		result = map[string]string{"secret": revealed}
 	case "POST key", "POST key-state":
 		typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if typ != "application/json" {

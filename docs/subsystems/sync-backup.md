@@ -8,6 +8,9 @@ clone a working tree or synchronize arbitrary files.
 [Organization billing](organization-billing.md) is outside the bundle.
 Back up the authoritative SQLite file or PostgreSQL database separately.
 Store the connection secret outside the configuration directory.
+Back up the [organization key file](organization-billing.md#copying-an-organization-api-key)
+separately. Restoring the database alone preserves authentication but
+cannot restore the ability to copy a key.
 
 ## Sources of truth
 

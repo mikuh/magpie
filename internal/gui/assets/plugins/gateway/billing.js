@@ -1,6 +1,7 @@
 // The prepaid ledger is read only while its section is open. Each write
 // gets a new snapshot. The client's totals never decide the next balance.
 let data, selected, read = 0, writing = false, tab = "orgs";
+let revealing;
 
 // Servers predating the currency field only wrote USD. An explicit
 // unknown currency must never label amounts or authorize an edit.
@@ -49,6 +50,7 @@ function action(label, cls, shape, fn) {
 
 export function leavePanel(key) {
   if (panel?.key !== key) return;
+  revealing?.abort();
   read++;
   panel.reports?.leaveReport(panel.body);
   panel.box.replaceChildren();
@@ -233,6 +235,7 @@ function organizationRow(org, keys, render) {
 
 export async function loadBilling() {
   if (writing) return;
+  revealing?.abort();
   const current = panel, box = current?.body || $("#billing"), n = ++read;
   if (current?.kind && !current.reports) return;
   if (!box || box.hidden) return;
@@ -352,16 +355,26 @@ function orgDetails(org, matchingKeys) {
   if (!matchingKeys) panel.append(actions, el("p", "bill-note", t("Chat Completions, Responses and Messages support stateless text and client-side functions over HTTP. Subscription accounts are excluded. Input includes cached tokens.")));
   for (const key of keys) {
     const row = el("div", "row bill-key" + (key.off ? " off" : ""));
-    row.append(el("span", "name own-name", key.name), el("code", "", key.masked), el("span", "grow"));
-    if (matchingKeys) row.append(button(t("Show usage"), "bill-open-usage", () => detailsFor("billing-usage", org.id, key.id)));
-    if (key.off) row.append(el("span", "bill-off", t("disabled")));
-    row.append(button(key.off ? t("Enable") : t("Disable"), "", async (ev) => {
+    const info = el("div", "bill-key-info"), badge = el("span", "bill-key-value", el("code", "", key.masked));
+    info.append(el("span", "name own-name", key.name), badge);
+    if (key.copyable === true) {
+      const copy = secretButton(t("API key") + " · " + key.name, b => revealKey(key, b));
+      copy.classList.add("bill-copy-key");
+      badge.append(copy);
+    } else {
+      info.append(el("span", "bill-legacy", t("This older key cannot be recovered. Create a replacement.")));
+    }
+    const tools = el("div", "bill-key-tools");
+    if (matchingKeys) tools.append(button(t("Show usage"), "bill-open-usage", () => detailsFor("billing-usage", org.id, key.id)));
+    if (key.off) tools.append(el("span", "bill-off", t("disabled")));
+    tools.append(button(key.off ? t("Enable") : t("Disable"), "bill-key-state", async (ev) => {
       const b = ev.currentTarget;
       b.disabled = true;
       try { await change("key-state", { id: key.id, off: !key.off }); }
       catch (err) { statusTErr(err); }
       finally { b.disabled = false; }
     }));
+    row.append(info, tools);
     panel.append(row, stats(key));
   }
   const admin = el("div", "bill-bar bill-admin");
@@ -438,6 +451,7 @@ function decimal(control, digits = 6) {
 }
 
 function editor(title, action, label, prepare) {
+  revealing?.abort();
   const { currency } = data;
   const ed = el("div", "editor bill-edit"), bar = el("div", "bar"), err = el("p", "lib-confirm bill-err");
   err.setAttribute("role", "alert");
@@ -470,7 +484,8 @@ function editor(title, action, label, prepare) {
       ledgerCurrency(data, currency);
       if (action === "credit" || action === "price") body.currency = currency;
       cancel.disabled = true;
-      // Closing during issuance would lose the only copy of the secret.
+      // Keep the form in place until issuance finishes. A sign-in token
+      // cannot be retrieved again.
       if (action === "key" || action === "admin-rotate") ed.back = () => { confirmAsk = ed; };
       const out = await change(action, body);
       if (confirmAsk !== ed) return;
@@ -574,15 +589,74 @@ function adminEditor(org, revoke) {
   });
 }
 
-function showSecret({ key, secret }, adminTitle) {
+// The general copy helper posts text to the host and includes it in an
+// error toast. Keep billing credentials on this device and out of toasts.
+function secretButton(what, run) {
+  const b = el("button", "copy", svg(COPY_ICON, 12, 1.5));
+  b.type = "button";
+  b.title = t("Copy");
+  b.setAttribute("aria-label", b.title + " · " + what);
+  b.onclick = async ev => {
+    ev.stopPropagation();
+    b.disabled = true;
+    try { await run(b); }
+    finally { b.disabled = false; }
+  };
+  return b;
+}
+
+async function copySecret(secret, what, button, current, manual) {
+  try {
+    await navigator.clipboard.writeText(secret);
+  } catch {
+    if (!current()) return;
+    if (web || !copyByCommand(secret)) return manual();
+  }
+  if (!current()) return;
+  flashCopied(button);
+  status(t("{what} copied", { what }), "ok");
+}
+
+async function revealKey(key, button) {
+  revealing?.abort();
+  const op = revealing = new AbortController();
+  const revision = read;
+  // While the reply is in flight the user can switch organizations,
+  // collapse the gateway section, open another dialog or leave this page.
+  const current = () => !op.signal.aborted && revision === read && !document.hidden &&
+    button.isConnected && !button.closest("[hidden]") && $("#modal").hidden;
+  document.addEventListener("visibilitychange", () => op.abort(), { once: true, signal: op.signal });
+  try {
+    const { secret } = await api("billing/key-reveal", { id: key.id }, undefined, op.signal);
+    if (!current()) return;
+    if (typeof secret !== "string" || !/^sk-org-[0-9a-f]{64}$/.test(secret) || !secret.endsWith(key.masked.slice(-6))) throw new Error();
+    await copySecret(secret, t("API key"), button, current, () => showSecret({ key, secret }, "", true));
+  } catch {
+    if (current()) status(t("Could not retrieve this API key. Refresh and try again."), "err");
+  } finally {
+    op.abort();
+    if (revealing === op) revealing = null;
+  }
+}
+
+function showSecret({ key, secret }, adminTitle, manual = false) {
   const ed = el("div", "editor bill-edit"), bar = el("div", "bar");
-  const value = el("div", "bill-secret");
-  value.append(el("code", "", secret), copyBtn(secret, adminTitle ? t("Sign-in token") : t("API key")));
+  const code = el("code", "", secret), value = el("div", "bill-secret", code);
+  const what = adminTitle ? t("Sign-in token") : t("API key");
+  const hint = el("p", "lib-confirm bill-manual", t("Automatic copy is unavailable. Select the text below and copy it manually."));
+  hint.hidden = true;
+  const select = () => {
+    hint.hidden = false;
+    window.getSelection()?.selectAllChildren(code);
+  };
+  value.append(secretButton(what, b => copySecret(code.textContent, what, b, () => confirmAsk === ed, select)));
   bar.append(el("span", "grow"), button(t("Done"), "primary", cancelAsk));
-  ed.append(el("div", "ehead", el("b", "own-name", adminTitle || key.name)),
-    el("p", "lib-confirm", adminTitle
-      ? t("Copy this sign-in token now. It appears only once. Share it securely with the organization administrator.")
-      : t("Copy this key now. You won't be able to see it again.")), value);
+  ed.append(el("div", "ehead", el("b", "own-name", adminTitle || key.name)));
+  if (adminTitle) ed.append(el("p", "lib-confirm", t("Copy this sign-in token now. It appears only once. Share it securely with the organization administrator.")));
+  else if (!manual) ed.append(el("p", "lib-confirm", key.copyable
+    ? t("Keep this API key private. You can copy it again from the organization's key list.")
+    : t("Store this API key securely.")));
+  ed.append(hint, value);
   if (adminTitle) {
     ed.append(el("p", "lib-confirm", t("Organization portal")), portalAddress());
     if (!providers?.gateway?.publicURL && location.pathname !== "/admin/") ed.append(el("p", "lib-confirm", t("For remote access, use your public HTTPS gateway address with /organization/.")));
@@ -590,6 +664,7 @@ function showSecret({ key, secret }, adminTitle) {
   ed.append(bar);
   confirmAsk = ed;
   openModal(ed);
+  if (manual) select();
 }
 
 function resolveEditor(org, hold) {

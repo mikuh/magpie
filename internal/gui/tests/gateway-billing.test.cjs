@@ -1,11 +1,14 @@
 // Gateway › Organization billing. Only the signed-in administrator's panel
-// should ask for the ledger. Secrets are available on creation alone.
+// should ask for the ledger. API keys can be copied on demand, sign-in
+// tokens appear only when issued or rotated.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 const { fixture } = require("./fixtures/caller-keys.cjs");
 const { formRows } = require("./form-align.cjs");
 const { reach } = require("./reader.cjs");
+
+const keySecret = "sk-org-" + "abcd".repeat(16);
 
 function ledger(events) {
   const orgs = [], prices = [], keys = [], holds = [], entries = [];
@@ -41,8 +44,13 @@ function ledger(events) {
         }
         break;
       case "/key":
-        keys[0] = { id: "key", ...b, ...counts, off: false, masked: "sk-magpie-org-…abcd" };
-        return json({ key: keys[0], secret: "sk-magpie-org-fixtureabcd" });
+        keys[0] = { id: "key", ...b, ...counts, off: false, copyable: true, masked: "sk-org-…cdabcd" };
+        return json({ key: keys[0], secret: keySecret });
+      case "/key-reveal":
+        assert.equal(req.method(), "POST");
+        assert.equal(new URL(req.url()).search, "");
+        assert.deepEqual(b, { id: "key" });
+        return json({ secret: keySecret });
       case "/key-state":
         keys[0].off = b.off;
         break;
@@ -54,7 +62,7 @@ function ledger(events) {
 
 for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"]) {
   for (const lang of ["zh", "en", "zh-TW", "ja", "de"]) {
-    test(`${engine} ${lang}: set prices, create an organization, retry a credit and issue a key once`, async (t) => {
+    test(`${engine} ${lang}: set prices, create an organization, retry a credit and copy its API key on demand`, async (t) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
       t.after(() => browser.close());
       const width = lang === "en" ? 1120 : 390;
@@ -62,6 +70,10 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       page.setDefaultTimeout(5000);
       page.setDefaultNavigationTimeout(60000);
       const events = [], errors = [], clipboard = [];
+      await page.addInitScript(() => {
+        window.secretCopies = [];
+        Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => window.secretCopies.push(text) } });
+      });
       page.on("pageerror", (e) => errors.push(e.message));
       await page.route("**/*", fixture(lang, lang === "zh" ? "dark" : "light", clipboard));
       const relay = { id: "relay", name: "Relay", icon: "generic", key: { set: true, masked: "sk-…1234" }, models: [{ id: "m", name: "Model", on: true }], agents: [] };
@@ -151,10 +163,19 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await save();
       await page.locator("#modal .bill-secret .copy").click();
       await page.locator("#modal .bill-secret .done").waitFor();
-      assert.ok(clipboard.some((e) => e.body?.text === "sk-magpie-org-fixtureabcd"));
+      assert.equal(await page.evaluate(() => window.secretCopies.at(-1)), keySecret);
+      if (lang === "en") assert.match(await ed.textContent(), /copy it again/);
       await page.locator("#modal .bar .primary").click();
       await closed();
-      assert.doesNotMatch(await page.locator("body").textContent(), /fixtureabcd/);
+      const reveals = () => events.filter(e => e.action === "/key-reveal").length;
+      assert.equal(reveals(), 0);
+      assert.ok(!(await page.locator("body").textContent()).includes(keySecret));
+      await click(".bill-copy-key");
+      await box.locator(".bill-copy-key.done").waitFor();
+      assert.equal(reveals(), 1);
+      assert.deepEqual(await page.evaluate(() => window.secretCopies), [keySecret, keySecret]);
+      assert.ok(!(await page.locator("body").textContent()).includes(keySecret));
+      assert.ok(await page.locator("#modal").isHidden());
       const portal = "https://gateway.test/prefix/organization/";
       assert.equal(await box.locator(".bill-portal code").textContent(), portal);
       assert.equal(await box.locator(".bill-admin-revoke").count(), 0);
@@ -173,7 +194,8 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
         await save();
         await ed.locator(".bill-secret .copy").click();
         await ed.locator(".bill-secret .done").waitFor();
-        assert.equal(clipboard.at(-1).body.text, "fixture-admin-token-" + i);
+        assert.equal(await page.evaluate(() => window.secretCopies.at(-1)), "fixture-admin-token-" + i);
+        if (lang === "en") assert.match(await ed.textContent(), /appears only once/);
         await ed.locator(".bill-portal .copy").click();
         await ed.locator(".bill-portal .done").waitFor();
         assert.equal(clipboard.at(-1).body.text, portal);
@@ -190,9 +212,15 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await box.locator(".bill-admin-revoke").waitFor({ state: "detached" });
       assert.deepEqual(adminChanges(), ["/admin-rotate", "/admin-rotate", "/admin-revoke"].map((action) => ({ action, orgID: "org" })));
       assert.equal(await box.locator(".bill-key:not(.off)").count(), 1);
-      await click(".bill-key button");
+      await click(".bill-key-state");
       await box.locator(".bill-key.off").waitFor();
       assert.deepEqual(events.find((x) => x.action === "/key-state"), { action: "/key-state", id: "key", off: true });
+      assert.equal(reveals(), 1);
+      await click(".bill-key.off .bill-copy-key");
+      await box.locator(".bill-key.off .bill-copy-key.done").waitFor();
+      assert.equal(reveals(), 2);
+      assert.equal(await page.evaluate(() => window.secretCopies.at(-1)), keySecret);
+      assert.ok(clipboard.filter(e => e.action === "clipboard").every(e => e.body.text === portal), "never post secrets to /api/copy");
       await click(".bill-edit-org");
       await fill("factor", "1.15");
       await ed.getByRole("checkbox").check();
@@ -260,7 +288,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     await page.route("**/*", fixture("en", "light", [], { lan: true, keys: [] }));
     const org = { id: "acme", name: "Acme", factor: "1.5", balance: "0", held: "0.5", debt: "0.1", spent: "20.1", input: 980, output: 72, calls: 4 };
     const key = { id: "one", orgID: org.id, name: "Dev", masked: "sk-magpie-org-…abcd", input: 810, output: 41, calls: 3, spent: "16" };
-    const keys = [key, { ...key, id: "two", name: "Ops", input: 170, output: 31, calls: 1, spent: "4.1" }, { ...key, orgID: "other", name: "Other key" }];
+    const keys = [key, { ...key, id: "two", name: "Ops", copyable: false, input: 170, output: 31, calls: 1, spent: "4.1" }, { ...key, orgID: "other", name: "Other key" }];
     const tx = { orgID: org.id, keyID: key.id, model: "relay/m", kind: "charge", at: new Date(Date.now() - 48 * 3600000).toISOString(),
       input: 77, output: 30, amount: "0.000521", inputRate: "1.22", outputRate: "3", modelFactor: "1.3", orgFactor: "0.95" };
     const holds = [{ ...tx, kind: "hold", id: "old" }, { ...tx, kind: "hold", id: "new", at: new Date().toISOString() }];
@@ -290,6 +318,9 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     assert.deepEqual(await box.locator(".bill-stats dd").allTextContents(), ["4", "980", "72", "$20.10", "3", "810", "41", "$16.00", "1", "170", "31", "$4.10"]);
     assert.match(await box.textContent(), /\$0\.10 outstanding/);
     assert.doesNotMatch(await box.textContent(), /Other key/);
+    assert.equal(await box.locator(".bill-copy-key").count(), 0);
+    assert.equal(await box.locator(".bill-legacy").count(), 2, "both absent and false copyable are legacy keys");
+    assert.match(await box.locator(".bill-legacy").first().textContent(), /cannot be recovered.*replacement/);
     assert.deepEqual(await box.locator(".bill-entry code").allTextContents(), ["old", "new"]);
     const resolve = box.locator(".bill-resolve");
     assert.equal(await resolve.count(), 1);

@@ -12,3 +12,5 @@
 /internal/conptypair/amd64/
 /internal/conptypair/arm64/
 /.amp/portals/*
+billing.key
+secrets/billing-key

@@ -59,6 +59,23 @@ if [[ ! -e $admin_secret ]]; then
   mv "$admin_secret.new" "$admin_secret"
 fi
 grep -qxE '[0-9a-f]{32}' "$admin_secret" || { echo 'Invalid administrator password file.' >&2; exit 1; }
+# A separate application secret derives recoverable organization keys.
+# Losing it must never silently replace it during an ordinary update.
+billing_key=$root/secrets/billing-key
+if [[ ! -e $billing_key ]]; then
+  if [[ -n $previous ]] && grep -q 'MAGPIE_BILLING_KEY_FILE:' "$previous/compose.yaml"; then
+    echo 'The billing key file is missing. Restore it before updating.' >&2
+    exit 1
+  fi
+  openssl rand -hex 32 > "$billing_key.new"
+  chown 65532:65532 "$billing_key.new"
+  chmod 0400 "$billing_key.new"
+  mv "$billing_key.new" "$billing_key"
+fi
+[[ $(stat -c %s "$billing_key") =~ ^6[45]$ ]] && grep -qxE '[0-9a-f]{64}' "$billing_key" || {
+  echo 'Invalid billing key file.' >&2
+  exit 1
+}
 release=$root/releases/$revision
 if [[ -n $previous ]]; then
   docker volume inspect magpie-billing_database >/dev/null

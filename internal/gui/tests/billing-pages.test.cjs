@@ -12,13 +12,14 @@ const base = "http://magpie.test/?view=";
 const csv = "\uFEFF流水号,组织,金额\r\n" + Array.from({ length: 101 }, (_, i) => `charge-${i + 1},Acme,0.000001\r\n`).join("");
 const date = "2026-07-01";
 const period = { from: date, to: date };
+const apiSecret = "sk-org-" + "b".repeat(58) + "abcd12";
 
 function billing(events) {
   const stats = { spent: "0.000101", input: 1010, output: 202, calls: 101 };
   const acme = { id: "acme", name: "Acme", balance: "25", held: "0", debt: "0", off: false, factor: "1.2", ...stats };
   const other = { ...acme, id: "other", name: "Bravo", spent: "0", input: 0, output: 0, calls: 0 };
-  const key = { id: "dev", orgID: acme.id, name: "Project Alpha", masked: "sk-magpie-org-…abcd12", off: false, ...stats };
-  const keys = [key, { ...key, orgID: other.id, id: "ops", name: "Ops", masked: "sk-magpie-org-…cdef34", spent: "0", input: 0, output: 0, calls: 0 }];
+  const key = { id: "dev", orgID: acme.id, name: "Project Alpha", masked: "sk-org-…abcd12", copyable: true, off: false, ...stats };
+  const keys = [key, { ...key, orgID: other.id, id: "ops", name: "Ops", masked: "sk-magpie-org-…cdef34", copyable: false, spent: "0", input: 0, output: 0, calls: 0 }];
   const view = { backend: "postgres", currency: "CNY", orgs: [acme, other], keys, entries: [], holds: [], prices: [] };
   const info = { orgID: acme.id, orgName: acme.name, at: "2026-06-30T16:40:02Z" };
   const charge = { ...info, kind: "charge", keyID: key.id, keyName: key.name, masked: key.masked, model: "relay/m",
@@ -33,6 +34,11 @@ function billing(events) {
     const json = result => route.fulfill({ json: result });
     switch (action) {
       case "": return json(view);
+      case "/key-reveal":
+        assert.equal(request.method(), "POST");
+        assert.deepEqual(body, { id: "dev" });
+        assert.equal(url.search, "");
+        return json({ secret: apiSecret });
       case "/org": {
         const org = { ...other, ...body, id: "new" };
         // Concurrent additions put the new organization past the first 50.
@@ -95,6 +101,85 @@ async function narrowFits(page, report) {
 }
 
 for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"]) {
+  test(`${engine} zh: copying a key by hand is confined to the open dialog`, async t => {
+    const { page, errors, last } = await open(t, engine, "organizations", true);
+    const box = page.locator("#billing"), modal = page.locator("#modal");
+    const copy = box.locator(".bill-copy-key");
+    const exposures = [];
+    page.on("request", r => { if (r.postData()?.includes(apiSecret) || r.url().includes(apiSecret)) exposures.push("request"); });
+    page.on("console", m => { if (m.text().includes(apiSecret)) exposures.push("console"); });
+    await page.evaluate(() => {
+      window.attempts = 0;
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {
+        window.attempts++;
+        throw new Error("copy denied");
+      } } });
+    });
+    const hidden = async () => {
+      assert.ok(await modal.isHidden());
+      assert.equal(await page.evaluate(s => [document.body.innerHTML, JSON.stringify(localStorage), JSON.stringify(sessionStorage)]
+        .some(text => text.includes(s)), apiSecret), false);
+    };
+    await click(page, box.locator(".bill-org").first());
+    await copy.waitFor();
+    assert.equal(last("key-reveal"), undefined);
+    await hidden();
+    await click(page, copy);
+    await modal.locator(".bill-manual").waitFor();
+    assert.match(await modal.locator(".bill-manual").textContent(), /手动复制/);
+    assert.equal(await modal.locator(".bill-secret code").textContent(), apiSecret);
+    assert.equal(await page.evaluate(() => window.attempts), 1);
+    assert.equal(await modal.locator(".bill-edit").evaluate(e => e.scrollWidth <= e.clientWidth + 1), true);
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+    await hidden();
+    assert.deepEqual(exposures, []);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: switching organizations discards late key replies and errors never echo a secret`, async t => {
+    const { page, errors } = await open(t, engine, "organizations");
+    const box = page.locator("#billing"), copy = box.locator(".bill-copy-key");
+    const acme = box.locator(".bill-org").first(), bravo = box.locator(".bill-org").last();
+    await page.evaluate(() => {
+      window.attempts = 0;
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => window.attempts++ } });
+    });
+    await click(page, acme);
+    const original = await copy.elementHandle();
+    let reply;
+    const delay = new Promise(resolve => { reply = resolve; });
+    await page.route("**/api/billing/key-reveal", async route => {
+      await delay;
+      await route.fulfill({ json: { secret: apiSecret } });
+    }, { times: 1 });
+    const requested = page.waitForRequest("**/api/billing/key-reveal");
+    try {
+      await click(page, copy);
+      await requested;
+      assert.ok(await copy.isDisabled());
+      await click(page, bravo);
+      await box.locator(".bill-legacy").waitFor();
+      assert.equal(await copy.count(), 0);
+    } finally {
+      reply();
+    }
+    await page.waitForFunction(b => !b.disabled, original);
+    assert.equal(await page.evaluate(() => window.attempts), 0);
+    assert.ok(await page.locator("#modal").isHidden());
+    await click(page, acme);
+    await page.route("**/api/billing/key-reveal", route => route.fulfill({ status: 404, json: { error: apiSecret } }), { times: 1 });
+    await click(page, copy);
+    await page.locator("#status.err").waitFor();
+    assert.match(await page.locator("#status").textContent(), /could not retrieve/i);
+    assert.ok(!(await page.locator("body").textContent()).includes(apiSecret));
+    assert.equal(await page.evaluate(() => window.attempts), 0);
+    await click(page, copy);
+    await box.locator(".bill-copy-key.done").waitFor();
+    assert.equal(await page.evaluate(() => window.attempts), 1);
+    assert.deepEqual(errors, []);
+  });
+
   test(`${engine}: the platform sidebar leads to independent pricing and organization pages`, async t => {
     const { page, last, errors } = await open(t, engine, "organizations");
     const orgs = page.locator("#billing"), prices = page.locator("#billingPrices"), editor = page.locator("#modal .bill-edit");

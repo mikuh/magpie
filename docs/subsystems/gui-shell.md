@@ -18,7 +18,9 @@ app and other web servers keep their panel on the Gateway page. `billingRoutes` 
 handler and signed-in web page only. Neither gateway keys nor the gateway
 management API grant access to the platform's billing panel. The panel
 shows the active database and currency and lets an operator issue, rotate
-or revoke one portal token per organization. The customer-facing
+or revoke one portal token per organization. A key row can
+[copy an API key](organization-billing.md#copying-an-organization-api-key)
+on demand without sending the value to the host clipboard API. The customer-facing
 [portal](../../internal/gateway/organization_portal.go) lives on the
 gateway port and has its own authentication and assets.
 

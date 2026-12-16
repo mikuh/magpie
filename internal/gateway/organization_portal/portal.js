@@ -15,7 +15,7 @@ const time = new Intl.DateTimeFormat("zh-CN", {
 const stamp = at => time.format(new Date(at));
 const editor = byID("editor");
 
-let session, editing, exporting = false;
+let session, editing, copying, exporting = false;
 let mode = "keys", keyID = "", historyRead = 0, cursors = [], nextID = "", applied;
 const money = value => {
   // Preserve fractional units down to 0.000001 without a float conversion.
@@ -32,7 +32,7 @@ function logout(reason = "") {
   applied = editing = null;
   keyID = nextID = "";
   cursors = [];
-  if (editor.open) editor.close();
+  closeEditor();
   for (const id of ["edit", "login", "filters"]) byID(id).reset();
   for (const id of ["org-name", "org-factor", "updated", "metrics", "warning", "message", "key-list",
     "options", "pick", "scope", "ledger-error", "entries", "totals", "page", "detail", "secret", "edit-error"]) {
@@ -47,9 +47,13 @@ function logout(reason = "") {
 }
 byID("logout").onclick = () => logout();
 window.addEventListener("pagehide", () => logout());
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return;
+  if (editor.open && !byID("secret").hidden) closeEditor();
+  else clearCopy();
+});
 
-async function request(path, body, csv = false) {
-  const { signal } = session.controller;
+async function request(path, body, { csv = false, signal = session.controller.signal } = {}) {
   const headers = { Authorization: "Bearer " + session.token };
   if (body) headers["Content-Type"] = "application/json";
   let response, value;
@@ -65,6 +69,7 @@ async function request(path, body, csv = false) {
   }
   if (!signal.aborted && response.status === 401) logout(value?.error || "管理凭证无效，请重新登录。");
   if (signal.aborted) throw new DOMException("", "AbortError");
+  if (!response.ok && path === "key-reveal") throw new Error("暂时无法复制此密钥，请刷新后重试。");
   if (!response.ok || (csv && !(value instanceof Blob))) throw new Error(value?.error || "无法完成操作，请稍后重试。");
   return value;
 }
@@ -105,6 +110,7 @@ byID("login").onsubmit = async event => {
 
 byID("refresh").onclick = async () => {
   const current = session;
+  clearCopy();
   // A refresh replaces the key objects that a confirmation refers to.
   const actions = byID("key-list").querySelectorAll("button:enabled");
   for (const action of actions) action.disabled = true;
@@ -170,13 +176,24 @@ function drawOverview() {
   );
   byID("create").disabled = org.off;
   const rows = keys.map(key => {
+    const access = el("div", null, "key-access");
+    access.append(el("code", key.masked));
+    if (key.copyable === true) {
+      const copy = el("button", "复制密钥", "link");
+      copy.setAttribute("aria-live", "polite");
+      copy.disabled = org.off;
+      copy.onclick = () => copySecret(copy, key);
+      access.append(copy);
+    } else {
+      access.append(el("small", "旧密钥无法恢复，请新建替换。"));
+    }
     const details = el("button", "明细", "link");
     details.onclick = () => show("charge", key.id);
     const toggle = el("button", key.off ? "启用" : "停用", key.off ? "link" : "quiet danger");
     toggle.disabled = org.off;
     toggle.onclick = () => openEditor(key);
     return [
-      [el("strong", key.name), el("code", key.masked)], el("span", key.off ? "已停用" : "使用中", key.off ? "inactive" : "active"),
+      [el("strong", key.name), access], el("span", key.off ? "已停用" : "使用中", key.off ? "inactive" : "active"),
       count(key.calls), count(key.input), count(key.output), el("strong", money(key.spent)), [details, toggle],
     ];
   });
@@ -185,6 +202,7 @@ function drawOverview() {
 }
 
 function openEditor(key) {
+  clearCopy();
   editing = key;
   const action = key ? (key.off ? "启用" : "停用") : "新建";
   byID("dialog-title").textContent = action + " API 密钥";
@@ -196,27 +214,42 @@ function openEditor(key) {
   byID("name").value = "";
   byID("edit-error").textContent = "";
   byID("copy").hidden = byID("secret").hidden = true;
-  byID("copy").textContent = "复制密钥";
   byID("cancel").hidden = byID("cancel").disabled = byID("confirm").disabled = false;
   byID("confirm").textContent = key ? "确认" + action : "创建密钥";
   byID("confirm").classList.toggle("danger", !!key && !key.off);
   editor.showModal();
   if (!key) byID("name").focus();
 }
-byID("create").onclick = () => openEditor(null);
-byID("cancel").onclick = () => editor.close();
-editor.oncancel = event => {
-  if (byID("confirm").disabled || !byID("secret").hidden) event.preventDefault();
-};
-editor.onclose = () => {
+function showSecret(key, secret, created) {
+  byID("dialog-title").textContent = created ? "密钥已创建" : "手动复制密钥";
+  byID("detail").textContent = key.name + (created && key.copyable === true ?
+    " · 可在密钥列表中再次复制，请妥善保管。" : " · 请妥善保管，避免公开。");
+  byID("secret").textContent = secret;
+  byID("name").required = false;
+  byID("naming").hidden = byID("cancel").hidden = true;
+  byID("secret").hidden = byID("copy").hidden = false;
+  byID("confirm").classList.remove("danger");
+  byID("confirm").textContent = "完成";
+  if (!editor.open) editor.showModal();
+  byID("copy").focus();
+}
+function closeEditor() {
+  clearCopy();
   byID("secret").textContent = "";
   editing = null;
+  if (editor.open) editor.close();
+}
+byID("create").onclick = () => openEditor(null);
+byID("cancel").onclick = closeEditor;
+editor.oncancel = event => {
+  event.preventDefault();
+  if (!byID("confirm").disabled) closeEditor();
 };
 byID("edit").onsubmit = async event => {
   event.preventDefault();
   if (byID("confirm").disabled) return;
   if (!byID("secret").hidden) {
-    editor.close();
+    closeEditor();
     return;
   }
   const name = byID("name").value.trim();
@@ -231,17 +264,11 @@ byID("edit").onsubmit = async event => {
       const off = !editing.off;
       await request("key-state", { id: editing.id, off });
       editing.off = off;
-      editor.close();
+      closeEditor();
     } else {
       const { key, secret } = await request("key", { name });
       session.keys.push(key);
-      byID("dialog-title").textContent = "密钥已创建";
-      byID("detail").textContent = "完整密钥只显示一次，请立即复制并妥善保存。";
-      byID("secret").textContent = secret;
-      byID("naming").hidden = byID("cancel").hidden = true;
-      byID("secret").hidden = byID("copy").hidden = false;
-      byID("confirm").textContent = "我已保存";
-      byID("copy").focus();
+      showSecret(key, secret, true);
     }
     drawOverview();
   } catch (err) {
@@ -250,20 +277,63 @@ byID("edit").onsubmit = async event => {
     byID("confirm").disabled = byID("cancel").disabled = false;
   }
 };
-byID("copy").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText(byID("secret").textContent);
-    byID("copy").textContent = "已复制";
-  } catch {
-    byID("edit-error").textContent = "浏览器未允许自动复制，请选中上方密钥手动复制。";
+// An old response or clipboard prompt must not show a key after the
+// operator has left this view, signed out, or chosen another key.
+function clearCopy() {
+  if (!copying) return;
+  copying.controller.abort();
+  clearTimeout(copying.timer);
+  copying.button.textContent = "复制密钥";
+  copying.button.disabled = false;
+  copying = null;
+}
+async function copySecret(button, key) {
+  clearCopy();
+  const job = copying = { button, controller: new AbortController() };
+  const message = byID(key ? "message" : "edit-error");
+  message.textContent = "";
+  button.disabled = true;
+  button.textContent = "复制中…";
+  let secret = byID("secret").textContent;
+  if (key) {
+    try {
+      const result = await request("key-reveal", { id: key.id }, { signal: job.controller.signal });
+      if (job !== copying) return;
+      secret = result?.secret;
+      if (typeof secret !== "string" || !/^sk-org-[a-f0-9]{64}$/.test(secret) || !secret.endsWith(key.masked.slice(-6))) {
+        throw new Error("密钥信息不一致，请刷新后重试。");
+      }
+    } catch (err) {
+      if (job !== copying) return;
+      clearCopy();
+      message.textContent = err.message;
+      return;
+    }
   }
-};
+  try {
+    await navigator.clipboard.writeText(secret);
+  } catch {
+    if (job !== copying) return;
+    clearCopy();
+    if (key) showSecret(key, secret, false);
+    byID("edit-error").textContent = "浏览器未允许自动复制，请手动复制上方密钥。";
+    byID("secret").focus();
+    window.getSelection()?.selectAllChildren(byID("secret"));
+    return;
+  }
+  if (job !== copying) return;
+  button.textContent = "已复制";
+  button.disabled = false;
+  job.timer = setTimeout(clearCopy, 2000);
+}
+byID("copy").onclick = () => copySecret(byID("copy"));
 
 const tabs = ["keys", "charge", "credit"];
 for (const id of tabs) byID(id + "-tab").onclick = () => {
   if (mode !== id) show(id);
 };
 function show(tab, key = "") {
+  clearCopy();
   historyRead++;
   mode = tab;
   for (const id of tabs) byID(id + "-tab").setAttribute("aria-pressed", String(tab === id));
@@ -402,7 +472,7 @@ byID("export").onclick = async () => {
   const current = session, kind = mode;
   exporting = byID("export").disabled = true;
   try {
-    const blob = await request("export.csv?" + applied, null, true);
+    const blob = await request("export.csv?" + applied, null, { csv: true });
     const link = el("a");
     link.href = URL.createObjectURL(blob);
     link.download = (kind === "credit" ? "充值记录" : "消费明细") + "-" + session.currency + ".csv";

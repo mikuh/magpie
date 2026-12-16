@@ -9,8 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-const Prefix = "sk-magpie-org-"
-
 // Balance is immediately spendable, after deducting outstanding reservations.
 // Debt is actual spend beyond total funding. Future credits first clear it.
 type Org struct {
@@ -29,15 +27,16 @@ type Org struct {
 }
 
 type Key struct {
-	ID     string `json:"id"`
-	OrgID  string `json:"orgID"`
-	Name   string `json:"name"`
-	Masked string `json:"masked"`
-	Off    bool   `json:"off"`
-	Spent  string `json:"spent"`
-	Input  int64  `json:"input"`
-	Output int64  `json:"output"`
-	Calls  int64  `json:"calls"`
+	Copyable bool   `json:"copyable"`
+	ID       string `json:"id"`
+	OrgID    string `json:"orgID"`
+	Name     string `json:"name"`
+	Masked   string `json:"masked"`
+	Off      bool   `json:"off"`
+	Spent    string `json:"spent"`
+	Input    int64  `json:"input"`
+	Output   int64  `json:"output"`
+	Calls    int64  `json:"calls"`
 }
 
 func validText(s string, limit int) bool {
@@ -90,8 +89,8 @@ func UpdateOrg(id, name, multiplier string, off bool) error {
 	})
 }
 
-// IssueKey returns the 256-bit secret once. No plaintext secret is sent to
-// SQLite, including the journal or temporary files.
+// IssueKey returns the 256-bit secret. Only the digest and masked
+// suffix are ever sent to the database.
 func IssueKey(orgID, name string) (Key, string, error) {
 	return issueKey(orgID, name, "", false)
 }
@@ -101,10 +100,16 @@ func issueKey(orgID, name, adminSecret string, asAdmin bool) (Key, string, error
 	if name == "" || !validText(name, 100) {
 		return Key{}, "", ErrInvalid
 	}
-	secret := randomID(Prefix, 32)
-	digest := sha256.Sum256([]byte(secret))
-	k := Key{ID: randomID("key_", 16), OrgID: orgID, Name: name, Masked: Prefix + "…" + secret[len(secret)-6:], Spent: "0"}
+	var secret string
+	k := Key{ID: randomID("key_", 16), OrgID: orgID, Name: name, Copyable: true, Spent: "0"}
 	save := func(tx *sql.Tx) error {
+		master, err := issuingKey(tx)
+		if err != nil {
+			return err
+		}
+		secret = deriveKey(master, k.OrgID, k.ID)
+		digest := sha256.Sum256([]byte(secret))
+		k.Masked = Prefix + "…" + secret[len(secret)-6:]
 		return updateOne(tx, `INSERT INTO keys(id,org_id,name,digest,masked)
 			SELECT $1,id,$2,$3,$4 FROM orgs WHERE id=$5`, k.ID, name, digest[:], k.Masked, k.OrgID)
 	}
@@ -135,12 +140,14 @@ func scanKey(row interface{ Scan(...any) error }) (Key, error) {
 	var k Key
 	var spent int64
 	err := row.Scan(&k.ID, &k.OrgID, &k.Name, &k.Masked, &k.Off, &spent, &k.Input, &k.Output, &k.Calls)
+	k.Copyable = strings.HasPrefix(k.Masked, Prefix)
 	k.Spent = money(spent)
 	return k, err
 }
 
 func Authenticate(secret string) (Key, error) {
-	if len(secret) != len(Prefix)+64 || !strings.HasPrefix(secret, Prefix) {
+	if !(len(secret) == len(Prefix)+64 && strings.HasPrefix(secret, Prefix) ||
+		len(secret) == len(legacyPrefix)+64 && strings.HasPrefix(secret, legacyPrefix)) {
 		return Key{}, ErrDenied
 	}
 	digest := sha256.Sum256([]byte(secret))

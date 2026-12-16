@@ -44,6 +44,12 @@ docker compose --env-file compose.env up -d --no-deps --force-recreate --wait ap
 
 客户入口为 `https://api.example.com/organization/` 和 `/v1` 下的 models、chat/completions、responses、messages。未登录访问平台数据接口会返回 404。Caddy 通过 Let's Encrypt 申请证书并在到期前[自动续订](https://caddyserver.com/docs/automatic-https)，请保持域名、端口、时间同步和 `/data` 卷可用。运维时检查证书剩余天数、Caddy 续订错误、磁盘和备份。按业务负载设置外层限流。
 
+## 组织 API 密钥
+
+首次安装或首次升级到支持重复复制的版本时，部署脚本在主机生成 `/opt/magpie-billing/secrets/billing-key`，仅挂载给应用。请单独加密备份此文件，限制访问权限。例行更新会复用它，数据库和配置的自动备份不包含它。恢复时将原文件放回同一路径，属主为 `65532:65532`，权限为 `0400`。不要用平台管理员密码替代，也不要直接重新生成。
+
+[新密钥可重复复制](../../docs/organization-billing.zh-CN.md#再次复制-api-密钥)。升级前的密钥可以继续使用。签发新格式密钥后，请勿回退到只识别旧前缀的镜像。
+
 ## 更新和恢复
 
 在本地切到待部署的提交，确认变更已检查，执行以下命令。更新沿用原域名。

@@ -462,3 +462,15 @@ func TestRotateToOwnValue(t *testing.T) {
 		t.Fatal("add-key took a provider's key")
 	}
 }
+
+func TestOrganizationKeyPrefixReserved(t *testing.T) {
+	for _, prefix := range []string{"sk-org-", "sk-magpie-org-"} {
+		value := prefix + strings.Repeat("a", 64)
+		if !Named(value) {
+			t.Fatal("organization credentials must be recognized even on loopback")
+		}
+		if _, err := ownSecret(value, nil); err == nil {
+			t.Fatal("accepted an organization key as a personal key")
+		}
+	}
+}

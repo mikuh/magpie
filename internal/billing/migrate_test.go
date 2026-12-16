@@ -63,6 +63,11 @@ func TestPostgresMigrate(t *testing.T) {
 	if got := overview(t); !reflect.DeepEqual(got, want) {
 		t.Fatalf("balances, prices or history changed after cutover and replay: %+v, want %+v", got, want)
 	}
+	copied, err := AdminRevealKey(admin, key.ID)
+	check(t, err)
+	if copied != secret {
+		t.Fatal("migrated key could not be copied with the original key file")
+	}
 	k, err := Authenticate(secret)
 	check(t, err)
 	if k.ID != key.ID {

@@ -41,9 +41,10 @@ services:
       - /tmp:mode=1777,size=128m
     volumes:
       - ../../config:/config
-    secrets: [ledger-url, admin-password]
+    secrets: [ledger-url, admin-password, billing-key]
     environment:
       MAGPIE_BILLING_DATABASE_URL_FILE: /run/secrets/ledger-url
+      MAGPIE_BILLING_KEY_FILE: /run/secrets/billing-key
       MAGPIE_ADMIN_PASSWORD_FILE: /run/secrets/admin-password
       MAGPIE_BILLING_ONLY: "1"
       MAGPIE_PUBLIC_URL: https://${DOMAIN:?set DOMAIN}
@@ -101,5 +102,7 @@ secrets:
     file: ../../secrets/ledger-password
   ledger-url:
     file: ../../secrets/ledger-url
+  billing-key:
+    file: ../../secrets/billing-key
   admin-password:
     file: ../../secrets/admin-password

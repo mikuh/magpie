@@ -124,6 +124,10 @@ func TestOrganizationRestrictions(t *testing.T) {
 		}
 	}
 	localAsk(h, secret+"invalid", 401)
+	for _, prefix := range []string{"sk-magpie-org-", "sk-org-", "sk-magpie-org-admin-"} {
+		localAsk(h, prefix+strings.Repeat("a", 64), 401)
+		localAsk(h, prefix+"invalid", 401)
+	}
 	localAsk(h, "", 200)
 	_, legacy := newCaller(t, "Legacy")
 	localAsk(h, legacy[0], 200)

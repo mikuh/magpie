@@ -41,6 +41,7 @@ func TestOrganizationBillingAdminOnly(t *testing.T) {
 		{"POST", "/billing/credit"},
 		{"POST", "/billing/price"},
 		{"POST", "/billing/key"},
+		{"POST", "/billing/key-reveal"},
 		{"POST", "/billing/admin-rotate"},
 		{"POST", "/billing/admin-revoke"},
 	} {
@@ -150,6 +151,49 @@ func billingRequest(t *testing.T, h http.Handler, action, body string, want int)
 		t.Fatalf("%s %s: got %d, want %d and uncached JSON", method, path, w.Code, want)
 	}
 	return gjson.Parse(w.Body.String())
+}
+
+func TestOrganizationBillingKeyReveal(t *testing.T) {
+	sandboxHome(t)
+	path := filepath.Join(t.TempDir(), "billing.key")
+	if err := os.WriteFile(path, []byte(strings.Repeat("ab", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MAGPIE_BILLING_KEY_FILE", path)
+	h := Handler(nil, nil)
+	post := func(action, body string) gjson.Result {
+		t.Helper()
+		return billingRequest(t, h, action, body, 200)
+	}
+	for _, name := range []string{"Sales", "Development"} {
+		org := post("org", `{"name":"`+name+`","factor":"1"}`).Get("org.id").String()
+		issued := post("key", `{"orgID":"`+org+`","name":"Build"}`)
+		id, secret := issued.Get("key.id").String(), issued.Get("secret").String()
+		body := `{"id":"` + id + `"}`
+		revealed := post("key-reveal", body)
+		if secret == "" || len(revealed.Map()) != 1 || revealed.Get("secret").String() != secret {
+			t.Fatal("platform reveal did not return exactly the issued secret")
+		}
+		view := post("", "")
+		key := view.Get(`keys.#(id=="` + id + `")`)
+		if strings.Contains(view.Raw, secret) || key.Get("secret").Exists() || !key.Get("copyable").Bool() || key.Get("masked").String() == "" {
+			t.Fatal("platform key list must show only the mask and copy availability")
+		}
+		billingRequest(t, h, "key-reveal?orgID="+org, body, 400)
+		for _, bad := range []string{`{}`, `{"id":null}`, `{"id":""}`, `{"id":42}`, body + body, `{"id":"` + id + `","id":"other"}`, `{"id":"` + id + `","orgID":"` + org + `"}`} {
+			billingRequest(t, h, "key-reveal", bad, 400)
+		}
+		r := httptest.NewRequest("POST", "/api/billing/key-reveal", strings.NewReader(body))
+		r.Header.Set("Content-Type", "text/plain")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 400 || strings.Contains(w.Body.String(), secret) {
+			t.Fatal("accepted a non-JSON key reveal")
+		}
+	}
+	if got := billingRequest(t, h, "key-reveal", `{"id":"missing"}`, 404); got.Get("code").String() != "billing_not_found" || got.Get("secret").Exists() {
+		t.Fatal("missing key returned an unexpected error")
+	}
 }
 
 func TestOrganizationBillingHistory(t *testing.T) {

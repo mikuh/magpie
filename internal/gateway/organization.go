@@ -31,7 +31,7 @@ func organizationCaller(r *http.Request) bool {
 
 func orgSecret(r *http.Request) string {
 	for _, k := range callerKeys(r) {
-		if strings.HasPrefix(k, billing.Prefix) {
+		if billing.HasKeyPrefix(k) {
 			return k
 		}
 	}
@@ -41,7 +41,7 @@ func orgSecret(r *http.Request) string {
 // enabledClientKey is for the origin and Host checks only. Ordinary keys
 // and organization credentials have disjoint privileges.
 func enabledClientKey(secret string) bool {
-	if strings.HasPrefix(secret, billing.Prefix) {
+	if billing.HasKeyPrefix(secret) {
 		_, err := billing.Authenticate(secret)
 		return err == nil
 	}

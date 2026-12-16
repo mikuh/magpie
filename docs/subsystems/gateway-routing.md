@@ -647,7 +647,10 @@ the key's leaves the call as asked, with a log line (`compactRefused`).
 
 ## Runtime path
 
-For [prepaid organization keys](organization-billing.md), `identifyCaller` and
+[`access.Named`](../../internal/access/access.go) recognizes the `sk-org-`
+and legacy `sk-magpie-org-` prefixes on loopback. Custom personal keys
+cannot claim those prefixes. For [prepaid organization keys](organization-billing.md),
+`identifyCaller` and
 `organizationGuard` enforce a separate route allowlist. `handle` dispatches
 these calls to `organizationTurn` to reserve funds before middleware.
 `serveTurn` is the common routing implementation behind `serve` and

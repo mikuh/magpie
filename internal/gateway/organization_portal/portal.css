@@ -114,6 +114,10 @@ tr:last-child td:last-child { border-bottom-right-radius: 16px; }
 .keys th:nth-child(2) { width: 10%; }
 .keys th:nth-child(3) { width: 10%; }
 .keys th:last-child { width: 17%; }
+.key-access { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; }
+.key-access small { width: 100%; }
+.key-access code { margin: 0; }
+.key-access button.link { min-height: 30px; padding-inline: 4px; }
 .charge th:first-child { width: 21%; }
 .charge th:nth-child(2), .charge th:nth-child(4) { width: 23%; }
 .credit th:first-child { width: 39%; }
@@ -141,11 +145,13 @@ dialog { padding: 0; width: min(445px, 92vw); border-radius: 16px; border: none;
 dialog::backdrop { background: #101f4066; }
 #edit { padding: 26px; }
 #detail { color: var(--quiet); margin: 12px 0 18px; }
-#secret { display: block; padding: 14px; background: var(--wash); font-size: 14px; user-select: all; -webkit-user-select: all; }
+#secret { display: block; padding: 14px; background: var(--wash); font-size: 14px; word-break: break-all; user-select: all; -webkit-user-select: all; }
 #edit .buttons { margin-top: 24px; justify-content: flex-end; }
 @media (max-width: 960px) {
   #metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #key-picker { width: 100%; }
+  .keys th:first-child { width: 204px; }
+  .keys th:nth-child(2) { width: 88px; }
   .keys th:last-child { width: 16%; }
   td button.link { padding-inline: 4px; }
 }
@@ -172,6 +178,7 @@ dialog::backdrop { background: #101f4066; }
   .charge td:nth-child(3) { grid-row: 3; }
   .charge td:nth-child(5) { grid-column: 2; grid-row: 2; }
   .keys td:last-child button { min-height: 36px; }
+  .key-access button.link { min-height: 40px; }
   #filters { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); padding: 16px 16px 0; }
   #filters input { display: block; width: 100%; padding: 0 6px; }
   #key-picker, #filters .buttons { grid-column: 1 / -1; }

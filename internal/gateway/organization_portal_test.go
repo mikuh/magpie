@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,6 +15,11 @@ import (
 )
 
 func TestOrganizationPortal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "billing.key")
+	if err := os.WriteFile(path, []byte(strings.Repeat("ab", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MAGPIE_BILLING_KEY_FILE", path)
 	h, org, first := orgGateway(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, orgReply)
@@ -28,7 +35,7 @@ func TestOrganizationPortal(t *testing.T) {
 	check(err)
 	other, err := billing.CreateOrg("Private", "1")
 	check(err)
-	foreign, _, err := billing.IssueKey(other.ID, "secret-team")
+	foreign, foreignSecret, err := billing.IssueKey(other.ID, "secret-team")
 	check(err)
 	check(billing.Credit(other.ID, "10", "receipt-2", "secret-note"))
 	check(billing.Credit(org.ID, "1", "receipt-1", " =1+1"))
@@ -48,7 +55,7 @@ func TestOrganizationPortal(t *testing.T) {
 		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Access-Control-Allow-Origin") != "" {
 			t.Fatalf("portal %s returned %d, want %d, headers %v", endpoint, w.Code, status, w.Header())
 		}
-		for _, s := range []string{first, admin, foreign.ID, other.ID, "secret-team", "secret-note", "receipt-1"} {
+		for _, s := range []string{first, admin, foreign.ID, foreignSecret, other.ID, "secret-team", "secret-note", "receipt-1"} {
 			if strings.Contains(w.Body.String(), s) {
 				t.Fatalf("%s leaked credentials or private data", endpoint)
 			}
@@ -80,11 +87,28 @@ func TestOrganizationPortal(t *testing.T) {
 	if issued.Key.OrgID != org.ID || issued.Secret == "" {
 		t.Fatal("wrong key owner or missing secret")
 	}
+	body := `{"id":"` + issued.Key.ID + `"}`
+	var revealed map[string]string
+	check(json.Unmarshal(call(admin, "key-reveal", body, 200).Body.Bytes(), &revealed))
+	if len(revealed) != 1 || revealed["secret"] != issued.Secret {
+		t.Fatal("portal reveal did not return exactly the issued key")
+	}
+	call(issued.Secret, "key-reveal", body, 401)
+	call(admin, "key-reveal", "", 404)
+	call(admin, "key-reveal?orgID="+other.ID, body, 400)
+	for _, bad := range []string{`{}`, `{"id":null}`, `{"id":""}`, `{"id":42}`, body + body, `{"id":"` + issued.Key.ID + `","id":"other"}`, `{"id":"` + issued.Key.ID + `","orgID":"` + other.ID + `"}`} {
+		call(admin, "key-reveal", bad, 400)
+	}
+	denied := call(admin, "key-reveal", `{"id":"`+foreign.ID+`"}`, 404)
+	missing := call(admin, "key-reveal", `{"id":"missing"}`, 404)
+	if denied.Body.String() != missing.Body.String() {
+		t.Fatal("a foreign key was distinguishable from an unknown key")
+	}
 	if w := keyDo(h, issued.Secret, "POST", "/v1/chat/completions", orgChat); w.Code != 200 {
 		t.Fatalf("new key failed: %d", w.Code)
 	}
 	view := call(admin, "overview", "", 200).Body.String()
-	if strings.Contains(view, issued.Secret) || !strings.Contains(view, issued.Key.ID) {
+	if strings.Contains(view, issued.Secret) || strings.Contains(view, `"secret":`) || !strings.Contains(view, `"copyable":true`) || !strings.Contains(view, issued.Key.ID) {
 		t.Fatal("bad overview redaction")
 	}
 	var report billing.Report
@@ -104,6 +128,7 @@ func TestOrganizationPortal(t *testing.T) {
 		t.Fatalf("disabled key: %d", w.Code)
 	}
 	check(billing.RevokeAdmin(org.ID))
+	call(admin, "key-reveal", body, 401)
 	call(admin, "overview", "", 401)
 }
 

@@ -105,6 +105,15 @@ body.window.billing-platform :is(#view-organizations, #view-pricing, #view-billi
 #billing.billing-page .bill-details dt, #billing.billing-page .bill-details .bill-note { color: var(--ctl-fg); }
 #billing.billing-page .bill-details dd { font-size: 14px; font-weight: 550; }
 #billing.billing-page .bill-more { margin: 10px 18px; }
+#billing .bill-key-info, #billing .bill-key-tools, #billing .bill-key-value { display: flex; align-items: center; min-width: 0; gap: 4px; }
+#billing .bill-key-info { flex: 1 1 220px; flex-wrap: wrap; column-gap: 10px; }
+#billing .bill-key-tools { flex-wrap: wrap; }
+#billing .bill-key-value code { color: var(--ctl-fg); font-size: 12px; overflow-wrap: anywhere; }
+#billing .bill-copy-key { width: 28px; height: 28px; border-radius: 7px; cursor: pointer; }
+#billing .bill-copy-key:not(.done) { color: var(--accent); }
+#billing .bill-copy-key svg, .bill-secret .copy svg { width: 16px; height: 16px; }
+#billing .bill-copy-key:disabled { opacity: .55; cursor: progress; }
+#billing .bill-legacy { flex-basis: 100%; color: var(--ctl-fg); font-size: 12px; line-height: 1.5; }
 @container (min-width: 931px) {
   .bp-org-row .bp-cell, #billing .bp-columns > :not(:first-child) { text-align: right; }
 }

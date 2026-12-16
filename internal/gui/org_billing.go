@@ -3,6 +3,7 @@ package gui
 import (
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -95,6 +96,16 @@ func billingAction(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		key, secret, err := billing.IssueKey(orgID, name)
 		return map[string]any{"key": key, "secret": secret}, err
+	case "key-reveal":
+		typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || typ != "application/json" || len(r.Header.Values("Content-Type")) != 1 || r.URL.RawQuery != "" {
+			return nil, billing.ErrInvalid
+		}
+		if !billing.DecodeFields(w, r, map[string]any{"id": &id}) || strings.TrimSpace(id) == "" {
+			return nil, billing.ErrInvalid
+		}
+		secret, err := billing.RevealKey(id)
+		return map[string]string{"secret": secret}, err
 	case "key-state":
 		var off bool
 		if !billing.DecodeFields(w, r, map[string]any{"id": &id, "off": &off}) {

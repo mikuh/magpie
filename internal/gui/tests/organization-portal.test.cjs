@@ -8,7 +8,8 @@ const { chromium, webkit } = require("playwright");
 
 const assets = path.join(__dirname, "../../gateway/organization_portal");
 const origin = "https://magpie.test";
-const admin = "sk-magpie-org-admin-" + "a".repeat(64), secret = "sk-magpie-org-" + "c".repeat(64);
+const admin = "sk-magpie-org-admin-" + "a".repeat(64), secret = "sk-org-" + "c".repeat(64);
+const production = "sk-org-" + "b".repeat(58) + "78ef24";
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 const csv = "\uFEFF流水号,金额\r\nbill_001,0.000001\r\n";
 
@@ -18,13 +19,23 @@ async function fixture(t, engine, width) {
   const page = await browser.newPage({ viewport: { width, height: 840 }, timezoneId: "America/New_York" });
   page.setDefaultTimeout(5000);
   page.setDefaultNavigationTimeout(60000);
-  const errors = [], events = [];
+  const errors = [], events = [], clipboard = [];
   page.on("pageerror", e => errors.push(e.message));
-  page.on("console", msg => { if (/security policy/i.test(msg.text())) errors.push(msg.text()); });
+  page.on("console", msg => {
+    if (/security policy/i.test(msg.text())) errors.push(msg.text());
+    if ([admin, secret, production].some(value => msg.text().includes(value))) errors.push("credential in console");
+  });
   const org = { id: "org-a", name: "星海科技", balance: "1234.567891", held: "3.2", debt: "0", factor: "0.9", spent: "91.4", calls: 267, input: 512390, output: 132070 };
-  const key = { id: "key-a", orgID: org.id, name: "生产服务", masked: "sk-magpie-org-…78ef24", off: false, spent: "90.9", calls: 252, input: 500000, output: 120000 };
-  const keys = [key, { ...key, name: "研发测试", id: "key-b", masked: "sk-magpie-org-…a37542", off: true, spent: "0.5", calls: 15, input: 12390, output: 12070 }];
+  const key = { id: "key-a", orgID: org.id, name: "生产服务", masked: "sk-org-…78ef24", copyable: true, off: false, spent: "90.9", calls: 252, input: 500000, output: 120000 };
+  const keys = [key, { ...key, name: "研发测试", id: "key-b", masked: "sk-magpie-org-…a37542", copyable: false, off: true, spent: "0.5", calls: 15, input: 12390, output: 12070 }];
   const state = { currency: "CNY", expired: false };
+  await page.exposeFunction("writeClipboard", text => {
+    if (state.denyCopy) throw new Error("Clipboard permission denied");
+    clipboard.push(text);
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: text => window.writeClipboard(text) } });
+  });
   await page.context().addCookies([{ name: "unrelated", value: "private", url: origin }]);
   await page.route("**/*", async route => {
     const req = route.request(), url = new URL(req.url());
@@ -39,10 +50,14 @@ async function fixture(t, engine, width) {
     switch (file) {
       case "api/overview": return json({ currency: state.currency, org, keys });
       case "api/key": {
-        const item = { ...key, id: "key-c", masked: "sk-magpie-org-…cccccc", name: body.name, spent: "0", input: 0, output: 0, calls: 0 };
+        const item = { ...key, id: "key-c", masked: "sk-org-…cccccc", name: body.name, spent: "0", input: 0, output: 0, calls: 0 };
         keys.push(item);
         return json({ key: item, secret });
       }
+      case "api/key-reveal":
+        if (req.method() !== "POST" || headers["content-type"] !== "application/json") return json({ error: "格式错误" }, 400);
+        if (!keys.some(k => k.copyable && k.id === body.id)) return json({ error: "未找到密钥" }, 404);
+        return json({ secret: body.id === key.id ? production : secret });
       case "api/key-state":
         keys.find(k => k.id === body.id).off = body.off;
         return json({ ok: true });
@@ -67,12 +82,12 @@ async function fixture(t, engine, width) {
     await page.locator("#enter").click();
   };
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-  return { page, login, errors, events, state, fits };
+  return { page, login, errors, events, state, fits, clipboard, keys };
 }
 
 for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "chromium"]) {
   test(`${engine}: organization login and key lifecycle keep credentials in memory and clear them on logout`, async t => {
-    const { page, login, errors, events, state, fits } = await fixture(t, engine, 1152);
+    const { page, login, errors, events, state, fits, clipboard } = await fixture(t, engine, 1152);
     assert.equal(events.length, 0);
     await login("not-an-admin");
     await page.getByText("组织管理凭证无效").waitFor();
@@ -88,11 +103,19 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     await page.locator("#confirm").click();
     await page.getByText(secret, { exact: true }).waitFor();
     assert.deepEqual(events.at(-1).body, { name: "部署 <widget>" });
+    assert.match(await page.locator("#detail").textContent(), /再次复制/);
+    await page.locator("#copy").click();
+    await page.getByText("已复制").waitFor();
+    assert.deepEqual(clipboard, [secret]);
     await page.keyboard.press("Escape");
-    assert.ok(await page.locator("#secret").isVisible());
-    await page.locator("#confirm").click();
     await page.locator("#secret").filter({ hasText: secret }).waitFor({ state: "detached" });
     const row = page.locator("#key-list tr").filter({ hasText: "部署 <widget>" });
+    await row.getByText("复制密钥").click();
+    await row.getByText("已复制").waitFor();
+    assert.deepEqual(clipboard, [secret, secret]);
+    assert.equal(events.at(-1).file, "api/key-reveal");
+    assert.deepEqual(events.at(-1).body, { id: "key-c" });
+    assert.ok(!(await page.content()).includes(secret));
     await row.getByText("停用", { exact: true }).click();
     await page.locator("#confirm").click();
     await row.getByText("已停用").waitFor();
@@ -119,6 +142,106 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     await page.locator("#credit-tab").click();
     await page.getByText("组织管理凭证无效").waitFor();
     assert.doesNotMatch(await page.content(), /星海科技|生产服务/);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: mobile key recovery is on demand with a manual fallback and clear legacy guidance`, async t => {
+    const { page, login, events, state, clipboard, keys, errors, fits } = await fixture(t, engine, 360);
+    await login();
+    const row = page.locator("#key-list tr").filter({ hasText: "生产服务" });
+    const legacy = page.locator("#key-list tr").filter({ hasText: "研发测试" });
+    await legacy.getByText(/无法恢复.*新建/).waitFor();
+    assert.equal(await legacy.getByText("复制密钥").count(), 0);
+    delete keys[1].copyable;
+    await page.locator("#refresh").click();
+    await page.locator("#refresh:enabled").waitFor();
+    assert.match(await legacy.textContent(), /无法恢复.*新建/);
+    assert.deepEqual(events.map(e => e.file), ["api/overview", "api/overview"]);
+    assert.equal(await fits(), true);
+    assert.ok(!(await page.content()).includes(production));
+    state.denyCopy = true;
+    await row.getByText("复制密钥").click();
+    await page.getByText(production, { exact: true }).waitFor();
+    assert.match(await page.locator("#edit-error").textContent(), /手动复制/);
+    assert.equal(await page.evaluate(() => getSelection().toString()), production);
+    assert.equal(await fits(), true);
+    assert.deepEqual(events.at(-1).body, { id: "key-a" });
+    await page.locator("#confirm").click();
+    await page.locator("#secret:empty").waitFor({ state: "attached" });
+    assert.ok(!(await page.evaluate(() => getSelection().toString())).includes(production));
+    state.denyCopy = false;
+    await row.getByText("复制密钥").click();
+    await row.getByText("已复制").waitFor();
+    assert.deepEqual(clipboard, [production]);
+    assert.equal(events.filter(e => e.file === "api/key-reveal").length, 2);
+    assert.ok(!(await page.content()).includes(production));
+    assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: switching tabs discards a pending reveal and expired credentials cannot copy`, async t => {
+    const { page, login, state, clipboard, errors } = await fixture(t, engine, 950);
+    await login();
+    const path = "**/api/key-reveal";
+    const copy = page.locator("#key-list").getByText("复制密钥");
+    // Deliver this response even after the controller aborts the request.
+    await page.evaluate(() => {
+      const send = window.fetch;
+      window.fetch = (url, options) => {
+        if (!url.endsWith("key-reveal")) return send(url, options);
+        window.fetch = send;
+        window.reveal = options.signal;
+        return send(url, { ...options, signal: undefined });
+      };
+    });
+    let release;
+    const wait = new Promise(resolve => { release = resolve; });
+    await page.route(path, async route => { await wait; await route.fallback(); }, { times: 1 });
+    const pending = page.waitForRequest(path);
+    await copy.click();
+    await pending;
+    await page.locator("#credit-tab").click();
+    await page.getByText("六月充值 <test>").waitFor();
+    assert.ok(await page.evaluate(() => window.reveal.aborted));
+    const done = page.waitForResponse(path);
+    release();
+    await (await done).finished();
+    await page.locator("#keys-tab").click();
+    await copy.waitFor();
+    assert.deepEqual(clipboard, []);
+    assert.ok(!(await page.content()).includes(production));
+    state.expired = true;
+    await copy.click();
+    await page.getByText("组织管理凭证无效").waitFor();
+    assert.deepEqual(clipboard, []);
+    assert.doesNotMatch(await page.content(), /星海科技|生产服务/);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: a wrong key or delayed clipboard refusal cannot reveal a secret in another session`, async t => {
+    const { page, login, clipboard, errors } = await fixture(t, engine, 821);
+    await login();
+    const copy = page.locator("#key-list").getByText("复制密钥");
+    await page.route("**/api/key-reveal", route => route.fulfill({ status: 503, json: { error: secret } }), { times: 1 });
+    await copy.click();
+    await page.getByText("暂时无法复制此密钥，请刷新后重试。").waitFor();
+    assert.ok(!(await page.content()).includes(secret));
+    await page.route("**/api/key-reveal", route => route.fulfill({ json: { secret } }), { times: 1 });
+    await copy.click();
+    await page.getByText("密钥信息不一致，请刷新后重试。").waitFor();
+    assert.deepEqual(clipboard, []);
+    assert.ok(!(await page.content()).includes(secret));
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => new Promise((_, reject) => { window.deny = reject; });
+    });
+    await copy.click();
+    await page.waitForFunction(() => typeof window.deny === "function");
+    await page.locator("#logout").click();
+    await login();
+    await copy.waitFor();
+    await page.evaluate(() => window.deny());
+    assert.ok(!await page.locator("#editor").isVisible());
+    assert.ok(!(await page.content()).includes(production));
     assert.deepEqual(errors, []);
   });
 

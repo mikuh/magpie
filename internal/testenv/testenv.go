@@ -167,6 +167,7 @@ func Isolate() (string, error) {
 	os.Unsetenv("MAGPIE_BILLING_DATABASE_URL")
 	os.Unsetenv("MAGPIE_BILLING_DATABASE_URL_FILE")
 	os.Unsetenv("MAGPIE_BILLING_ONLY")
+	os.Unsetenv("MAGPIE_BILLING_KEY_FILE")
 	ClearProxy()
 	if err := dropWindowsPath(); err != nil {
 		return "", err

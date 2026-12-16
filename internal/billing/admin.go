@@ -9,7 +9,7 @@ import (
 
 // A customer admin credential cannot authenticate for a model call. Its
 // prefix also prevents an invalid admin token falling back to loopback.
-const adminPrefix = Prefix + "admin-"
+const adminPrefix = legacyPrefix + "admin-"
 
 type AdminView struct {
 	Currency string `json:"currency"`
