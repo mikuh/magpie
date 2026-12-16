@@ -66,6 +66,7 @@ async function fixture(t, engine, width) {
         const tx = { id: "bill_001", kind: args.kind, at: "2026-06-30T18:40:02Z", orgID: org.id, amount: credit ? "300" : "0.000001" };
         const entry = credit ? { ...tx, note: "六月充值 <test>" } : { ...tx, model: "relay/conversation", keyID: key.id,
           keyName: key.name, masked: key.masked, input: 10, output: 2, inputRate: "0.025", outputRate: "0.125", orgFactor: "1.2", modelFactor: "0.75" };
+        if (!credit && state.history) Object.assign(entry, state.history);
         const entries = credit || args.beforeID ? [{ ...entry, id: credit ? "credit-1" : "bill_101" }] :
           Array.from({ length: 100 }, (_, i) => ({ ...entry, id: "bill_" + String(i + 1).padStart(3, "0") }));
         const totals = { credited: credit ? "300" : "0", spent: credit ? "0" : "0.000101", calls: 101, input: 1010, output: 202 };
@@ -242,6 +243,21 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     await page.evaluate(() => window.deny());
     assert.ok(!await page.locator("#editor").isVisible());
     assert.ok(!(await page.content()).includes(production));
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: archived keys have statements without recovery, activation or invented rates`, async t => {
+    const { page, login, state, keys, fits, errors } = await fixture(t, engine, 375);
+    Object.assign(keys[0], { archived: true, off: true, copyable: false });
+    state.history = { inputRate: "", outputRate: "", cachedTokens: 8, reasoningTokens: 1 };
+    await login();
+    const row = page.locator("#key-list tr").filter({ hasText: "已归档" });
+    assert.equal(await row.getByRole("button").count(), 1);
+    await row.getByText("明细").click();
+    const first = page.locator("#entries tbody tr").first();
+    await first.getByText("按原始账单入账").waitFor();
+    assert.match(await first.textContent(), /其中缓存读取 8.*其中推理 1/);
+    assert.equal(await fits(), true);
     assert.deepEqual(errors, []);
   });
 

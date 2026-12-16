@@ -153,7 +153,7 @@ func revealKey(tx *sql.Tx, scope, id string, value *string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(masked, Prefix) {
+	if archivedKey(id) || !strings.HasPrefix(masked, Prefix) {
 		return ErrNotFound
 	}
 	master, err := keyFile(false)

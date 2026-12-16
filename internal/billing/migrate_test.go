@@ -34,13 +34,13 @@ func TestPostgresMigrate(t *testing.T) {
 	check(t, Credit(org.ID, "10", "receipt", "入账"))
 	charged, err := Reserve(key.ID, "acme/chat", 100, 50)
 	check(t, err)
-	check(t, Settle(charged, 90, 10))
+	check(t, SettleUsage(charged, 90, 10, 30, 3))
 	released, err := Reserve(key.ID, "acme/chat", 100, 50)
 	check(t, err)
 	check(t, Release(released))
 	held, err := Reserve(key.ID, "acme/chat", 100, 50)
 	check(t, err)
-	check(t, SetPrice(Price{Model: "acme/chat", Input: "10", Output: "20", Off: true}))
+	check(t, SetPrice(Price{Model: "acme/chat", Alias: "fast", Input: "10", Output: "20", CachedInput: "0", Reasoning: "6000.000001", Off: true}))
 	check(t, UpdateOrg(org.ID, org.Name, "2", false))
 	want := overview(t)
 	path := filepath.Join(appdir.Config(), "billing.db")
@@ -57,7 +57,7 @@ func TestPostgresMigrate(t *testing.T) {
 		t.Fatalf("migrated over an existing ledger: %v", err)
 	}
 	check(t, Credit(org.ID, "10", "receipt", "入账"))
-	check(t, Settle(charged, 90, 10))
+	check(t, SettleUsage(charged, 90, 10, 30, 3))
 	check(t, Release(released))
 	want.Backend = "postgres"
 	if got := overview(t); !reflect.DeepEqual(got, want) {

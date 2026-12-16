@@ -18,7 +18,11 @@ app and other web servers keep their panel on the Gateway page. `billingRoutes` 
 handler and signed-in web page only. Neither gateway keys nor the gateway
 management API grant access to the platform's billing panel. The panel
 shows the active database and currency and lets an operator issue, rotate
-or revoke one portal token per organization. A key row can
+or revoke one portal token per organization. The [price form](../../internal/gui/assets/plugins/gateway/billing.js)
+accepts a model alias and optional cache read and reasoning prices. Clearing
+a special rate restores its base rate. Zero makes that token category free.
+Both consoles show imported key groups with a history action only.
+A recoverable key row can
 [copy an API key](organization-billing.md#copying-an-organization-api-key)
 on demand without sending the value to the host clipboard API. The customer-facing
 [portal](../../internal/gateway/organization_portal.go) lives on the

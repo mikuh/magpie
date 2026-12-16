@@ -206,7 +206,7 @@ func sqliteLedger(m mode, fn func(*sql.Tx, string) error) error {
 	var currency string
 	switch {
 	case version == 0 && m == create:
-		if _, err := tx.Exec(schema + cnySchema); err != nil {
+		if _, err := tx.Exec(schema + cnySchema + aliasSchema + rateSchema); err != nil {
 			return err
 		}
 		currency = defaultCurrency

@@ -20,7 +20,7 @@ copy, reset or reprice the ledger.
 | `orgs` | Name, enabled state, factor, cumulative funding, charged amount and current holds |
 | `keys` | Immutable organization ID, name, SHA-256 digest, masked suffix, enabled state and lifetime charged calls, tokens and spending |
 | `org_admins` | At most one sign-in token digest per organization. SQLite creates this table on the first grant |
-| `prices` | Exact public model or routing group ID, enabled state, input and output rates, model factor |
+| `prices` | Exact model or routing group ID, optional alias, enabled state, input, cache read, output and reasoning rates, model factor |
 | `ledger` | Credit receipts, holds and their terminal states, key, product, counts and price snapshot |
 
 With neither PostgreSQL variable set, SQLite uses `billing.db` in
@@ -37,7 +37,10 @@ outage blocks billing. There is no fallback. Use a dedicated database and
 verified TLS for remote connections. First use requires database `CREATE`
 to install the [schema](../../internal/billing/postgres.sql) under
 `magpie_billing`. A transaction advisory lock serializes installation.
-An existing schema is never rebuilt implicitly.
+The first connection adds missing [alias and token rate columns](../../internal/billing/price_alias.go)
+to a recognized version 1 ledger under this lock. Use the table owner for
+the upgrade. Old SQLite ledgers gain the same columns on the first price
+edit. Older rows retain their original amounts and optional fields.
 
 Each process uses a bounded pgx pool. Reads use a repeatable read snapshot.
 Writes use read committed isolation. A conditional update rechecks funds
@@ -75,9 +78,9 @@ and expiring sessions. Organization tokens cannot start these sessions.
 | POST `/api/billing/key` | Issue with `orgID, name`. Returns the masked key and the new secret |
 | POST `/api/billing/key-reveal` | Supply only `id` in a JSON body. Returns only `secret` for a recoverable key |
 | POST `/api/billing/key-state` | Toggle a key with `id, off` |
-| POST `/api/billing/price` | Upsert `currency, model, input, output, factor, off` |
+| POST `/api/billing/price` | Upsert `currency, model, input, output, factor, off` and optional strings `alias, cachedInput, reasoning` |
 | POST `/api/billing/credit` | Add `amount` in `currency` to `orgID` with unique `requestID` and optional `note`. Replaying the same receipt is safe. Changing its payload returns 409 |
-| POST `/api/billing/resolve` | Supply `id, input, output` for a hold at least 24 hours old after verifying the call has ended. Two zero counts release it |
+| POST `/api/billing/resolve` | Confirm the call has ended and the hold is at least 24 hours old. Send `id, input, output` and the subsets `cachedTokens, reasoningTokens`. Two zero totals release it |
 
 [`PlatformReport`](../../internal/billing/report.go) treats an omitted or
 empty organization ID as all organizations. Only posted entries count.
@@ -91,7 +94,17 @@ rejects an organization parameter and scopes the query by token.
 
 Platform and portal writes use [`DecodeFields`](../../internal/billing/fields.go)
 to accept a single JSON object up to 8 KiB with unique, known, non-null
-fields. Money and factors are positive decimal strings. Token counts are integers.
+fields. Base prices, receipts and factors are positive decimal strings. Token counts are integers.
+Omitting a new price field preserves it. Sending an empty string clears
+it. A cache read or reasoning rate of `"0"` is explicitly free.
+
+The [price editor](../../internal/gui/assets/plugins/gateway/billing.js)
+and [database check](../../internal/billing/price_alias.go) use one
+case-sensitive namespace for model IDs and aliases, including disabled
+products. Writers serialize the check and upsert. Each product accepts
+one alias of 1 to 128 ASCII characters, starting with a letter or digit
+and continuing with letters, digits or `_.:/-`, with no trailing slash.
+An alias always points directly to its own price row.
 [`Snapshot` and `HistoryPage`](../../internal/billing/overview.go) read lifetime
 totals and indexed history. Both include the ledger's `currency` in the same
 transaction as the amounts. Price and credit forms echo the original code.
@@ -127,6 +140,16 @@ Copying a disabled key leaves it disabled. Neither endpoint can recover
 a portal token. The UIs send only a key ID, copy locally and offer manual
 selection when clipboard access fails. See the [ledger tests](../../internal/billing/key_copy_test.go)
 and [portal checks](../../internal/gateway/organization_portal_test.go).
+
+### Imported history
+
+An `archive_` key ID identifies a disabled, read-only group of imported
+calls. It remains available to filters and totals in both consoles.
+Issuing credentials uses a different ID prefix. Authentication, copying,
+activation and reservation all reject archived IDs. A historical charge
+without a rate snapshot shows its recorded amount and blank rates.
+Both CSV files append cache read and reasoning counts followed by their
+unit prices. See [archived usage tests](../../internal/billing/archive_test.go).
 
 ## Organization portal
 
@@ -179,16 +202,19 @@ key names, model IDs and notes with an apostrophe.
 2. [`organizationGuard`](../../internal/gateway/organization.go) permits
    only the priced model list and HTTP Chat Completions, Messages and
    Responses, with or without the `/v1` prefix. New routes default to
-   denied. The list reports the enabled price schedule. Normal routing
+   denied. The list includes each enabled ID and its alias. Normal routing
    still determines availability. `organizationBody` limits calls to a
    single stateless text completion, inline history and client-side
    functions. It normalizes JSON, requests Chat stream usage and applies
    the output limit, default 4,096. Decoded bodies are limited to 16 MiB.
-3. [`Reserve`](../../internal/billing/ledger.go) rechecks the key and
-   organization and snapshots the requested product's rates and both
+3. [`ReserveModel`](../../internal/billing/ledger.go) rechecks the key and
+   organization, resolves the ID or alias, and snapshots the rates and both
    factors in the same transaction that tests available funds. It uses
    the normalized body byte count as a conservative input token estimate
-   and the maximum output token count. The gateway skips automatic
+   and the maximum output token count at the higher rate on each side.
+   The gateway routes and records the resolved product. Responses to an
+   alias keep that alias in model fields, including streamed events.
+   The gateway skips automatic
    thinking-room increases and retries that raise the token floor. It
    checks the reserved limit again after applying per-attempt overrides.
    Unpriced products return 403.
@@ -215,11 +241,17 @@ key names, model IDs and notes with an apostrophe.
    responses, absent usage, crashes and failed settlement
    writes can leave an open hold. The response header
    `X-Magpie-Billing-ID` identifies it. Reconcile with provider records
-   before resolving it. Open holds never expire automatically.
+   before resolving it. Open holds never expire automatically. Manual
+   settlement requires an explicit count (including zero) whenever a
+   nonzero input or output total has a different frozen rate for its
+   subset. Each subset must fit within the corresponding total.
 
-[`rates.cost`](../../internal/billing/price.go) computes
-`(input × inputRate + output × outputRate) × modelFactor × orgFactor / 1,000,000`
-in the ledger currency. New ledgers charge CNY per million tokens with
+[`rates.cost`](../../internal/billing/price.go) computes the sum of
+`(input − cacheRead) × inputRate`, `cacheRead × cacheReadRate`,
+`(output − reasoning) × outputRate` and `reasoning × reasoningRate`.
+It multiplies by both factors and divides by 1,000,000. Cache writes use
+the base input rate. Omitted special rates follow the corresponding base
+rate. Holds created before this change retain the base rates. New ledgers charge CNY per million tokens with
 up to six decimals. Factors have up to four decimals. Integer arithmetic
 with a wide intermediate rounds up once to 0.000001 yuan per request.
 Available funds are

@@ -3197,7 +3197,7 @@ func (s *Server) serveTurn(w http.ResponseWriter, r *http.Request, from provider
 	// writes what it holds. The other way round it wrote nothing, and the
 	// values came back after it, into a buffer no one wrote: a 200 with
 	// an empty body whenever a value was masked (#4129)
-	w, r, named := withMemberNames(w, r, from, askedFor)
+	w, r, named := withMemberNames(w, r, from, askedFor, charge)
 	defer func() {
 		unmask()
 		named()

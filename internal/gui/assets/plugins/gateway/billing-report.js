@@ -1,4 +1,4 @@
-import { formatMoney } from "./billing.js";
+import { formatMoney, pricingDetails } from "./billing.js";
 
 // Only applied filters survive a change of page. Keep the two reports
 // separate, and never put key names, masks or dates in browser history.
@@ -43,7 +43,7 @@ export function renderReport(box, kind, data, preset) {
   const charge = kind === "charge", initial = preset || filters[kind];
   const orgs = new Map(data.orgs.map(o => [o.id, o.name]));
   const keys = new Map(data.keys.map(k => [k.id, k]));
-  const keyLabel = k => k.name + " · " + k.masked;
+  const keyLabel = k => [k.name, k.masked].filter(Boolean).join(" · ");
   let orgID = initial.orgID || "", keyID = charge ? initial.keyID || "" : "";
   let read, download, applied, pending, cursors = [], next;
 
@@ -287,9 +287,10 @@ function ledger({ currency, entries }, charge) {
     info.hidden = true;
     detail.colSpan = columns.length;
     detail.append(el("span", "", t("Transaction ID") + " "), el("code", "", e.id));
-    if (e.inputRate && e.outputRate) detail.append(el("div", "br-rates", t("Per 1M tokens · {i} in · {o} out · model ×{m} · organization ×{g}", {
-      i: formatMoney(e.inputRate, currency), o: formatMoney(e.outputRate, currency), m: e.modelFactor, g: e.orgFactor,
-    })));
+    const rates = el("div", "br-rates");
+    for (const line of pricingDetails(e, currency)) rates.append(el("div", "", line));
+    if (e.note) rates.append(el("div", "br-charge-note", t("Note") + " · " + e.note));
+    detail.append(rates);
     const toggle = button("br-details", svg(CHEV, 16), () => {
       info.hidden = !info.hidden;
       toggle.setAttribute("aria-expanded", String(!info.hidden));

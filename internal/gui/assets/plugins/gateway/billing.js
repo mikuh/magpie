@@ -102,10 +102,30 @@ function summary() {
   };
   const enabled = new Set(data.orgs.filter((o) => !o.off).map((o) => o.id));
   metric("organizations", "Organizations", count(data.orgs.length));
-  metric("keys", "Active API keys", count(data.keys.filter((k) => !k.off && enabled.has(k.orgID)).length));
+  metric("keys", "Active API keys", count(data.keys.filter((k) => !k.archived && !k.off && enabled.has(k.orgID)).length));
   metric("balance", "Total available", totalMoney("balance"));
   metric("charge", "Charged", totalMoney("spent"));
   return wrap;
+}
+
+function billingSearch(pricing, value) {
+  const field = el("label", "bp-field"), find = el("input", "bill-search");
+  find.type = "search";
+  find.placeholder = pricing ? t("Search by model ID or alias") : t("Search organizations or API keys");
+  find.setAttribute("aria-label", find.placeholder);
+  find.value = value;
+  field.append(svg(glyphs.find, 15), find);
+  return { field, find };
+}
+
+function matchesPrice(price, query) {
+  return price.model.toLowerCase().includes(query) || price.alias?.toLowerCase().includes(query);
+}
+
+function aliasLine(alias) {
+  const line = el("div", "bill-alias");
+  line.append(el("span", "", t("Alias")), el("code", "", alias));
+  return line;
 }
 
 function drawPanel() {
@@ -130,12 +150,7 @@ function drawPanel() {
   }
   const card = el("section", "bp-card"), tools = el("div", "bp-tools");
   const records = el("div", "bp-records");
-  const field = el("label", "bp-field"), find = el("input", "bill-search");
-  find.type = "search";
-  find.placeholder = pricing ? t("Search by model ID") : t("Search organizations or API keys");
-  find.setAttribute("aria-label", find.placeholder);
-  find.value = state.search;
-  field.append(svg(glyphs.find, 15), find);
+  const { field, find } = billingSearch(pricing, state.search);
   const byOrg = new Map();
   if (!pricing) for (const k of data.keys) {
     if (!byOrg.has(k.orgID)) byOrg.set(k.orgID, []);
@@ -145,8 +160,8 @@ function drawPanel() {
     const q = state.search.trim().toLowerCase();
     const matches = rows.filter((r) => {
       if (state.status !== "all" && !!r.off !== (state.status === "off")) return false;
-      if (!q || (pricing ? r.model : r.name).toLowerCase().includes(q)) return true;
-      return !pricing && byOrg.get(r.id)?.some((k) => (k.name + " " + k.masked).toLowerCase().includes(q));
+      if (pricing) return matchesPrice(r, q);
+      return r.name.toLowerCase().includes(q) || byOrg.get(r.id)?.some((k) => (k.name + " " + k.masked).toLowerCase().includes(q));
     });
     if (!matches.length) {
       const empty = el("div", "bp-empty");
@@ -193,9 +208,28 @@ function cell(label, value, cls = "") {
   return c;
 }
 
+// An absent override tracks the base price even when it changes later.
+// An explicit zero stays free.
+function extraRates(p) {
+  return [
+    [t("Cache read"), p.cachedInput ? money(p.cachedInput) : t("Same as input")],
+    [t("Reasoning"), p.reasoning ? money(p.reasoning) : t("Same as output")],
+  ];
+}
+
 function priceRow(p) {
   const row = el("div", "bp-grid bill-price");
-  row.append(el("code", "bp-model", p.model), cell("Input", money(p.input)), cell("Output", money(p.output)),
+  const model = el("div", "bp-model", el("code", "", p.model));
+  if (p.alias) model.append(aliasLine(p.alias));
+  const rate = (name, base, [label, value]) => {
+    const part = cell(name, money(base));
+    const special = el("div", "bill-special-rate");
+    special.append(el("span", "", label), el("span", "", value));
+    part.append(special);
+    return part;
+  };
+  const [cache, reasoning] = extraRates(p);
+  row.append(model, rate("Input", p.input, cache), rate("Output", p.output, reasoning),
     cell("Cost factor", "×" + p.factor), stateLabel(p.off), button(t("Edit"), "", () => priceEditor(p)));
   return row;
 }
@@ -271,8 +305,11 @@ async function change(action, body) {
     const result = await api("billing/" + action, body);
     if (result.org) selected = result.org.id;
     if (result.org && lists.has("organizations")) lists.get("organizations").created = result.org.name;
-    if (action === "price" && lists.has("pricing") && !data.prices.some(p => p.model === body.model)) {
-      lists.get("pricing").created = body.model;
+    if (action === "price" && lists.has("pricing")) {
+      const state = lists.get("pricing");
+      if (!data.prices.some(p => p.model === body.model)) state.created = body.model;
+      // Keep a row found by its old alias in view after renaming it.
+      else if (body.alias !== undefined && !matchesPrice(body, state.search.trim().toLowerCase())) state.search = body.model;
     }
     return result;
   } finally {
@@ -295,16 +332,34 @@ function draw() {
   box.append(el("p", "bill-note", ledger.join(" · ")));
   if (prices) {
     box.append(el("p", "bill-note", priceHint()));
+    if (!data.prices.length) return;
+    const state = lists.get("pricing") || { search: "" };
+    lists.set("pricing", state);
+    if (state.created) { state.search = ""; delete state.created; }
+    const { field, find } = billingSearch(true, state.search);
+    const rows = el("div");
+    box.append(el("div", "bill-bar", field), rows);
     for (const p of data.prices) {
       const r = el("div", "row bill-price"), who = el("div", "who");
-      who.append(el("div", "name", p.model), el("div", "sub", [
+      who.append(el("div", "name", p.model));
+      if (p.alias) who.append(aliasLine(p.alias));
+      who.append(el("div", "sub", [
         t("Input") + " " + money(p.input), t("Output") + " " + money(p.output), "×" + p.factor,
-      ].join(" · ")));
+      ].join(" · ")), el("div", "sub bill-special-rate", extraRates(p).map(parts => parts.join(" ")).join(" · ")));
       r.append(who);
       if (p.off) r.append(el("span", "bill-off", t("disabled")));
       r.append(button(t("Edit"), "", () => priceEditor(p)));
-      box.append(r);
+      rows.append(r);
     }
+    const empty = el("p", "bill-note", t("No matching records"));
+    box.append(empty);
+    find.oninput = () => {
+      state.search = find.value;
+      const q = state.search.trim().toLowerCase();
+      data.prices.forEach((p, i) => { rows.children[i].hidden = !matchesPrice(p, q); });
+      empty.hidden = !!rows.querySelector(":not([hidden]).bill-price");
+    };
+    find.oninput();
     return;
   }
   box.append(el("p", "bill-note", t("Each organization's API keys share its prepaid balance. Set model prices and add funds before use.")));
@@ -344,7 +399,7 @@ function orgDetails(org, matchingKeys) {
   const panel = el("div", "bill-details"), actions = el("div", "bill-bar");
   const own = (x) => x.orgID === org.id;
   const keys = matchingKeys || data.keys.filter(own);
-  const keyNames = new Map(keys.map((k) => [k.id, k.name + " · " + k.masked]));
+  const keyNames = new Map(keys.map((k) => [k.id, [k.name, k.masked].filter(Boolean).join(" · ")]));
   const pending = el("span", "grow", t("{amount} reserved", { amount: money(org.held) }));
   if (Number(org.debt) > 0) pending.append(el("span", "bill-off", " · " + t("{amount} outstanding", { amount: money(org.debt) })));
   actions.append(pending, button(t("Edit"), "bill-edit-org", () => orgEditor(org)));
@@ -357,7 +412,9 @@ function orgDetails(org, matchingKeys) {
     const row = el("div", "row bill-key" + (key.off ? " off" : ""));
     const info = el("div", "bill-key-info"), badge = el("span", "bill-key-value", el("code", "", key.masked));
     info.append(el("span", "name own-name", key.name), badge);
-    if (key.copyable === true) {
+    if (key.archived) {
+      info.append(el("span", "bill-archived", t("Historical usage only")));
+    } else if (key.copyable === true) {
       const copy = secretButton(t("API key") + " · " + key.name, b => revealKey(key, b));
       copy.classList.add("bill-copy-key");
       badge.append(copy);
@@ -366,8 +423,8 @@ function orgDetails(org, matchingKeys) {
     }
     const tools = el("div", "bill-key-tools");
     if (matchingKeys) tools.append(button(t("Show usage"), "bill-open-usage", () => detailsFor("billing-usage", org.id, key.id)));
-    if (key.off) tools.append(el("span", "bill-off", t("disabled")));
-    tools.append(button(key.off ? t("Enable") : t("Disable"), "bill-key-state", async (ev) => {
+    if (key.off && !key.archived) tools.append(el("span", "bill-off", t("disabled")));
+    if (!key.archived) tools.append(button(key.off ? t("Enable") : t("Disable"), "bill-key-state", async (ev) => {
       const b = ev.currentTarget;
       b.disabled = true;
       try { await change("key-state", { id: key.id, off: !key.off }); }
@@ -423,15 +480,35 @@ function historyButton(org, keyNames, beforeID) {
   return more;
 }
 
+// A charge must use its frozen rates, never today's pricing table.
+// Historical imports can have a known amount without a rate snapshot.
+export function pricingDetails(e, currency) {
+  const lines = [];
+  const priced = Number(e.inputRate) > 0 && Number(e.outputRate) > 0;
+  if (e.kind === "charge" && (priced || e.cachedTokens || e.reasoningTokens)) {
+    lines.push(t("Cached tokens in input ({c}) · Reasoning tokens in output ({r})", {
+      c: count(e.cachedTokens || 0), r: count(e.reasoningTokens || 0),
+    }));
+  }
+  if (priced) {
+    lines.push(t("Per 1M tokens · {i} in · {o} out · model ×{m} · organization ×{g}", {
+      i: formatMoney(e.inputRate, currency), o: formatMoney(e.outputRate, currency), m: e.modelFactor, g: e.orgFactor,
+    }), t("Per 1M tokens · cache read {c} · reasoning {r}", {
+      c: formatMoney(e.cachedInputRate || e.inputRate, currency), r: formatMoney(e.reasoningRate || e.outputRate, currency),
+    }));
+  } else if (e.kind === "charge") {
+    lines.push(t("Historical charge. The original amount was imported without a price breakdown."));
+  }
+  return lines;
+}
+
 function transaction(e, keyNames, org) {
   const row = el("div", "row bill-entry"), who = el("div", "who");
   const credit = e.kind === "credit", hold = e.kind === "hold";
   const line = [new Date(e.at).toLocaleString(intlLang()), keyNames.get(e.keyID), e.note];
   if (e.kind === "charge") line.push(t("{i} in · {o} out", { i: count(e.input), o: count(e.output) }));
   who.append(el("div", "name", credit ? t("Funds added") : e.model), el("div", "sub", line.filter(Boolean).join(" · ")));
-  if (e.inputRate && e.outputRate) who.append(el("div", "sub", t("Per 1M tokens · {i} in · {o} out · model ×{m} · organization ×{g}", {
-    i: money(e.inputRate), o: money(e.outputRate), m: e.modelFactor, g: e.orgFactor,
-  })));
+  if (!credit) for (const detail of pricingDetails(e, data.currency)) who.append(el("div", "sub", detail));
   // The X-Magpie-Billing-ID identifies both the hold and the settled charge.
   if (!credit) who.append(el("code", "sub", e.id));
   row.append(who, el("span", credit ? "bill-plus" : "", (credit ? "+" : hold ? "" : "−") + money(e.amount)));
@@ -441,10 +518,11 @@ function transaction(e, keyNames, org) {
 
 // Keep decimals as text all the way to the server. A comma from a
 // decimal keyboard is accepted too. No rounding or exponent notation.
-function decimal(control, digits = 6) {
+function decimal(control, digits = 6, allowZero = false) {
   const value = control.value.trim().replace(",", ".").replace(/^\./, "0.");
-  if (!/^\d+(\.\d+)?$/.test(value) || (value.split(".")[1]?.length || 0) > digits || !/[1-9]/.test(value)) {
+  if (!/^\d+(\.\d+)?$/.test(value) || (value.split(".")[1]?.length || 0) > digits || (!allowZero && !/[1-9]/.test(value))) {
     control.focus(NO_SCROLL);
+    if (allowZero) throw new Error(t("Enter zero or a positive number with up to {n} decimal places", { n: digits }));
     throw new Error(t("Enter a positive number with up to {n} decimal places", { n: digits }));
   }
   return value;
@@ -461,7 +539,8 @@ function editor(title, action, label, prepare) {
     const i = input(initial, "");
     i.name = name;
     if (mode) i.inputMode = mode;
-    i.maxLength = name === "model" ? 512 : name === "note" ? 256 : 100;
+    // Reject overlong aliases on save instead of silently truncating a paste.
+    if (name !== "alias") i.maxLength = name === "model" ? 512 : name === "note" ? 256 : 100;
     i.onkeydown = (e) => {
       e.stopPropagation();
       if (e.key === "Enter" && !e.isComposing) save.click();
@@ -493,15 +572,18 @@ function editor(title, action, label, prepare) {
       else { closeConfirmAsk(); status(t("Saved"), "ok", 1500); }
     } catch (e) {
       if (confirmAsk !== ed) return statusTErr(e);
-      err.textContent = t(e.message);
+      const priceConflict = action === "price" && e.message === "This billing change conflicts with an existing record. Refresh and check the details.";
+      err.textContent = priceConflict ? t("This price conflicts with another change. Check the model ID, alias and currency.") : t(e.message);
       err.hidden = false;
     } finally {
       ed.back = null;
       cancel.disabled = save.disabled = false;
     }
   });
+  // Keep validation visible beside Save on forms taller than the viewport.
+  (action === "price" || action === "resolve" ? bar : ed).append(err);
   bar.append(el("span", "grow"), cancel, save);
-  ed.append(err, bar);
+  ed.append(bar);
   confirmAsk = ed;
   openModal(ed);
   ed.querySelector("input:not([readonly])")?.focus(NO_SCROLL);
@@ -518,7 +600,7 @@ function orgEditor(org) {
 }
 
 const factorHint = () => t("The model and organization factors multiply. Use 1 for the base price.");
-const priceHint = () => t("Prices in {currency} per million tokens apply to all organizations. Only enabled models with an exact matching ID are available to these keys.", { currency: data.currency });
+const priceHint = () => t("Prices in {currency} per million tokens apply to all organizations. Enabled models accept the original ID and the alias at the same price.", { currency: data.currency });
 
 function priceEditor(price) {
   editor(price ? t("Edit price") : t("Add price"), "price", t("Save"), (ed, add) => {
@@ -534,15 +616,49 @@ function priceEditor(price) {
       model.replaceWith(group);
       group.append(model, pick);
     }
+    const original = price?.alias || "";
+    const alias = add("alias", t("Model alias (optional)"), original, "",
+      t("One case-sensitive alias per model. Clear the field and save to remove it."));
+    alias.autocapitalize = "off";
     const incoming = add("input", t("Input"), price?.input, "decimal");
     const outgoing = add("output", t("Output"), price?.output, "decimal");
+    const cache = add("cachedInput", t("Cache read"), price?.cachedInput, "decimal");
+    const reasoning = add("reasoning", t("Reasoning"), price?.reasoning, "decimal",
+      t("Leave blank to follow the input or output price. Enter 0 for free cache reads or reasoning."));
+    cache.placeholder = t("Same as input");
+    reasoning.placeholder = t("Same as output");
     const factor = add("factor", t("Cost factor"), price?.factor || "1", "decimal", factorHint());
     const [label, off] = tick(t("Disable this model for organization keys"), !!price?.off);
     ed.append(label);
     return () => {
       const id = model.value.trim();
+      if (!id || id.startsWith("/") || id.endsWith("/")) {
+        model.focus(NO_SCROLL);
+        throw new Error(t("Enter a model ID without a leading or trailing slash."));
+      }
       if (!price && data.prices.some((p) => p.model === id)) throw new Error(t("This model already has a price. Edit it in the list."));
-      return { model: id, input: decimal(incoming), output: decimal(outgoing), factor: decimal(factor, 4), off: off.checked };
+      if (!price && data.prices.some(p => p.alias && p.alias === id)) {
+        model.focus(NO_SCROLL);
+        throw new Error(t("This model ID is already an alias. Change or remove that alias first."));
+      }
+      const name = alias.value;
+      if (name && (!/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(name) || name.endsWith("/"))) {
+        alias.focus(NO_SCROLL);
+        throw new Error(t("Use 1–128 characters (A–Z, a–z, 0–9, _, ., :, /, -). Start with a letter or digit and do not end with a slash."));
+      }
+      if (name && (name === id || data.prices.some(p => p.model === name || p.model !== id && p.alias === name))) {
+        alias.focus(NO_SCROLL);
+        throw new Error(t("This alias is already in use as a model ID or alias. Choose another alias."));
+      }
+      const body = { model: id, input: decimal(incoming), output: decimal(outgoing), factor: decimal(factor, 4), off: off.checked };
+      // Omitting an unchanged alias preserves a concurrent edit. Only an
+      // explicit empty string removes a previously assigned alias.
+      if (name !== original) body.alias = name;
+      for (const field of [cache, reasoning]) {
+        const value = field.value.trim() ? decimal(field, 6, true) : "";
+        if (value !== (price?.[field.name] ?? "")) body[field.name] = value;
+      }
+      return body;
     };
   });
 }
@@ -667,17 +783,48 @@ function showSecret({ key, secret }, adminTitle, manual = false) {
   if (manual) select();
 }
 
+function tokenCount(control, total, separateRate) {
+  const raw = control.value.trim(), field = control.getAttribute("aria-label");
+  if (!raw && total !== undefined) {
+    if (!total || !separateRate) return undefined;
+    control.focus(NO_SCROLL);
+    throw new Error(t("Enter a count for {field}. Use 0 if none.", { field }));
+  }
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n)) {
+    control.focus(NO_SCROLL);
+    throw new Error(t("Enter whole token counts of zero or more"));
+  }
+  if (total !== undefined && n > total) {
+    control.focus(NO_SCROLL);
+    throw new Error(t("{field} cannot exceed {n}.", { field, n: count(total) }));
+  }
+  return n;
+}
+
 function resolveEditor(org, hold) {
   editor(t("Resolve") + " · " + org.name, "resolve", t("Resolve"), (ed, add) => {
-    const hint = t("Enter the actual token counts. Enter 0 in both fields to release the reservation without charging.");
+    const hint = t("Input includes cached tokens. Output includes reasoning tokens. Enter 0 for both totals to release the reservation without charging.");
     ed.append(el("p", "lib-confirm", [hold.model, money(hold.amount), stamp(hold.at), hold.id].join(" · ")), el("p", "lib-confirm", hint));
-    const i = add("input", t("Input tokens"), "", "numeric"), o = add("output", t("Output tokens"), "", "numeric");
+    // Compare the frozen decimal rates exactly. A missing rate inherits
+    // its base rate, while an explicit "0" makes this part free.
+    const differs = (rate, base) => !!rate && (!base || money(rate) !== money(base));
+    const cache = differs(hold.cachedInputRate, hold.inputRate);
+    const reasoning = differs(hold.reasoningRate, hold.outputRate);
+    const required = t("Separate rate. Enter a count or 0 when the total is positive.");
+    const i = add("input", t("Input tokens"), "", "numeric");
+    const c = add("cachedTokens", t("Cached input tokens"), "", "numeric", cache && required);
+    const o = add("output", t("Output tokens"), "", "numeric");
+    const r = add("reasoningTokens", t("Reasoning tokens"), "", "numeric", reasoning && required);
     return async () => {
-      const values = [i.value.trim(), o.value.trim()];
-      if (values.some((n) => !/^\d+$/.test(n) || !Number.isSafeInteger(Number(n)))) throw new Error(t("Enter whole token counts of zero or more"));
-      const [input, output] = values.map(Number);
-      if (await confirmAction(org.name + " · " + hold.model, t("{i} in · {o} out", { i: count(input), o: count(output) }), t("Resolve"))) {
-        return { id: hold.id, input, output };
+      const input = tokenCount(i), output = tokenCount(o);
+      const cachedTokens = tokenCount(c, input, cache), reasoningTokens = tokenCount(r, output, reasoning);
+      const details = [t("{i} in · {o} out", { i: count(input), o: count(output) })];
+      if (cachedTokens !== undefined) details.push(t("Cached input tokens") + " " + count(cachedTokens));
+      if (reasoningTokens !== undefined) details.push(t("Reasoning tokens") + " " + count(reasoningTokens));
+      const message = input || output ? details.join(" · ") : t("Release the reservation without charging the organization?");
+      if (await confirmAction(org.name + " · " + hold.model, message, t("Resolve"))) {
+        return { id: hold.id, input, output, cachedTokens, reasoningTokens };
       }
     };
   });

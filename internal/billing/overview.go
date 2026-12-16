@@ -19,24 +19,28 @@ type Overview struct {
 // Entry shows actual amounts for posted credits and charges, and estimates
 // for open holds. Rates and factors describe this transaction's price.
 type Entry struct {
-	OrgName     string    `json:"orgName,omitempty"`
-	KeyName     string    `json:"keyName,omitempty"`
-	Masked      string    `json:"masked,omitempty"`
-	ID          string    `json:"id"`
-	OrgID       string    `json:"orgID"`
-	KeyID       string    `json:"keyID"`
-	At          time.Time `json:"at"`
-	Kind        string    `json:"kind"`
-	Amount      string    `json:"amount"`
-	RequestID   string    `json:"requestID,omitempty"`
-	Note        string    `json:"note"`
-	Model       string    `json:"model"`
-	Input       int64     `json:"input"`
-	Output      int64     `json:"output"`
-	InputRate   string    `json:"inputRate,omitempty"`
-	OutputRate  string    `json:"outputRate,omitempty"`
-	ModelFactor string    `json:"modelFactor,omitempty"`
-	OrgFactor   string    `json:"orgFactor,omitempty"`
+	CachedTokens    int64     `json:"cachedTokens,omitempty"`
+	ReasoningTokens int64     `json:"reasoningTokens,omitempty"`
+	CachedInputRate string    `json:"cachedInputRate,omitempty"`
+	ReasoningRate   string    `json:"reasoningRate,omitempty"`
+	OrgName         string    `json:"orgName,omitempty"`
+	KeyName         string    `json:"keyName,omitempty"`
+	Masked          string    `json:"masked,omitempty"`
+	ID              string    `json:"id"`
+	OrgID           string    `json:"orgID"`
+	KeyID           string    `json:"keyID"`
+	At              time.Time `json:"at"`
+	Kind            string    `json:"kind"`
+	Amount          string    `json:"amount"`
+	RequestID       string    `json:"requestID,omitempty"`
+	Note            string    `json:"note"`
+	Model           string    `json:"model"`
+	Input           int64     `json:"input"`
+	Output          int64     `json:"output"`
+	InputRate       string    `json:"inputRate,omitempty"`
+	OutputRate      string    `json:"outputRate,omitempty"`
+	ModelFactor     string    `json:"modelFactor,omitempty"`
+	OrgFactor       string    `json:"orgFactor,omitempty"`
 }
 
 // An empty scope belongs only to the platform administrator. Tenant
@@ -98,13 +102,32 @@ func Snapshot() (Overview, error) {
 		if err != nil {
 			return err
 		}
-		err = each(tx, "SELECT model,input,output,factor,off FROM prices ORDER BY model", func(rows *sql.Rows) error {
+		hasAlias, hasRates, err := priceColumns(tx)
+		if err != nil {
+			return err
+		}
+		alias := "''"
+		if hasAlias {
+			alias = "coalesce(alias,'')"
+		}
+		optional := "NULL,NULL"
+		if hasRates {
+			optional = "cached_input,reasoning"
+		}
+		err = each(tx, "SELECT model,input,output,factor,off,"+alias+","+optional+" FROM prices ORDER BY model", func(rows *sql.Rows) error {
 			var p Price
 			var in, out, f int64
-			if err := rows.Scan(&p.Model, &in, &out, &f, &p.Off); err != nil {
+			var cachedInput, reasoning sql.NullInt64
+			if err := rows.Scan(&p.Model, &in, &out, &f, &p.Off, &p.Alias, &cachedInput, &reasoning); err != nil {
 				return err
 			}
 			p.Input, p.Output, p.Factor = money(in), money(out), decimal(f, factorPlaces)
+			if cachedInput.Valid {
+				p.CachedInput = money(cachedInput.Int64)
+			}
+			if reasoning.Valid {
+				p.Reasoning = money(reasoning.Int64)
+			}
 			s.Prices = append(s.Prices, p)
 			return nil
 		})
@@ -175,22 +198,40 @@ const entryColumns = `SELECT l.id,l.org_id,coalesce(l.key_id,''),l.at,l.kind,l.a
 	coalesce(l.input_rate,0),coalesce(l.output_rate,0),coalesce(l.model_factor,0),coalesce(l.org_factor,0),`
 
 func entries(tx *sql.Tx, where string, args ...any) ([]Entry, error) {
-	return readEntries(tx, entryColumns+"coalesce(l.request_id,''),'','','' FROM ledger l WHERE "+where, args...)
+	return readEntries(tx, "coalesce(l.request_id,''),'','','' FROM ledger l WHERE "+where, args...)
 }
 
 func readEntries(tx *sql.Tx, query string, args ...any) ([]Entry, error) {
+	_, detailed, err := priceColumns(tx)
+	if err != nil {
+		return nil, err
+	}
+	extra := "0,0,NULL,NULL,"
+	if detailed {
+		extra = "coalesce(l.cached_tokens,0),coalesce(l.reasoning_tokens,0),l.cached_input_rate,l.reasoning_rate,"
+	}
 	result := []Entry{}
-	err := each(tx, query, func(rows *sql.Rows) error {
+	err = each(tx, entryColumns+extra+query, func(rows *sql.Rows) error {
 		var e Entry
 		var at, n int64
 		var r rates
+		var cached, reasoning sql.NullInt64
 		if err := rows.Scan(&e.ID, &e.OrgID, &e.KeyID, &at, &e.Kind, &n, &e.Note,
 			&e.Model, &e.Input, &e.Output, &r.input, &r.output, &r.modelFactor, &r.orgFactor,
+			&e.CachedTokens, &e.ReasoningTokens, &cached, &reasoning,
 			&e.RequestID, &e.OrgName, &e.KeyName, &e.Masked); err != nil {
 			return err
 		}
 		e.At, e.Amount = time.UnixMicro(at).UTC(), money(n)
-		if e.Kind != "credit" {
+		// An imported charge can have a known amount without an
+		// original rate snapshot. Never infer it from today's prices.
+		if cached.Valid {
+			e.CachedInputRate = money(cached.Int64)
+		}
+		if reasoning.Valid {
+			e.ReasoningRate = money(reasoning.Int64)
+		}
+		if e.Kind != "credit" && r.input > 0 && r.output > 0 && r.modelFactor > 0 && r.orgFactor > 0 {
 			e.InputRate, e.OutputRate = money(r.input), money(r.output)
 			e.ModelFactor, e.OrgFactor = decimal(r.modelFactor, factorPlaces), decimal(r.orgFactor, factorPlaces)
 		}

@@ -72,6 +72,19 @@ func copyLedger(src, dst *sql.Tx, m *Migration, admins bool, current string) err
 			return errors.New("cannot preserve the source currency in PostgreSQL")
 		}
 	}
+	priceFields := `model,input,output,factor,"off"`
+	ledgerFields := "seq,id,at,org_id,key_id,kind,amount,request_id,note,model,input,output,input_rate,output_rate,model_factor,org_factor"
+	aliases, rates, err := sqlitePriceColumns(src)
+	if err != nil {
+		return errors.New("cannot read the SQLite price schema")
+	}
+	if aliases {
+		priceFields += ",alias"
+	}
+	if rates {
+		priceFields += ",cached_input,reasoning"
+		ledgerFields += ",cached_input_rate,reasoning_rate,cached_tokens,reasoning_tokens"
+	}
 	for _, table := range []struct {
 		name, columns string
 		count         *int64
@@ -79,8 +92,8 @@ func copyLedger(src, dst *sql.Tx, m *Migration, admins bool, current string) err
 		{"orgs", `id,name,factor,"off",credited,held,spent`, &m.Orgs},
 		{"keys", `id,org_id,name,digest,masked,"off",input,output,calls,spent`, &m.Keys},
 		{"org_admins", "org_id,digest", &m.Admins},
-		{"prices", `model,input,output,factor,"off"`, &m.Prices},
-		{"ledger", "seq,id,at,org_id,key_id,kind,amount,request_id,note,model,input,output,input_rate,output_rate,model_factor,org_factor", &m.Entries},
+		{"prices", priceFields, &m.Prices},
+		{"ledger", ledgerFields, &m.Entries},
 	} {
 		if table.name == "org_admins" && !admins {
 			continue
@@ -90,6 +103,10 @@ func copyLedger(src, dst *sql.Tx, m *Migration, admins bool, current string) err
 		}
 	}
 
+	var conflict bool
+	if err := dst.QueryRow("SELECT EXISTS(SELECT 1 FROM prices a JOIN prices p ON a.alias=p.model)").Scan(&conflict); err != nil || conflict {
+		return errors.New("cannot verify that model aliases are distinct from price IDs")
+	}
 	var mismatched bool
 	if err := dst.QueryRow(checkImportedTotals).Scan(&mismatched); err != nil {
 		return errors.New("cannot verify the imported organization and key totals")
@@ -154,6 +171,11 @@ func copyTable(src, dst *sql.Tx, name, columns string, count *int64) error {
 		}
 		sqlText.WriteByte('(')
 		for i, v := range values {
+			if cols[i] == "alias" && v != nil {
+				if alias, ok := v.(string); !ok || !validAlias(alias) {
+					return errors.New("invalid model alias")
+				}
+			}
 			if cols[i] == `"off"` {
 				n, ok := v.(int64)
 				if !ok || n != 0 && n != 1 {

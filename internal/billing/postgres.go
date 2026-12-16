@@ -116,7 +116,7 @@ func postgresPool() (*pgStore, error) {
 }
 
 // A transaction-scoped advisory lock serializes first use across gateways.
-// Existing schemas are never repaired or reset implicitly.
+// Existing ledgers only receive the additive price and token columns.
 func (s *pgStore) initialize(ctx context.Context) error {
 	if s.ready.Load() {
 		return nil
@@ -145,6 +145,29 @@ func (s *pgStore) initialize(ctx context.Context) error {
 		if _, err = tx.ExecContext(ctx, postgresSchema); err != nil {
 			return err
 		}
+	}
+	// Upgrade an existing, recognized schema under the same lock as
+	// creation. Skip ALTER entirely on future restarts.
+	var aliases bool
+	var columns int
+	if err = tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='prices'::regclass AND attname='alias' AND NOT attisdropped),
+		(SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid='prices'::regclass AND attname IN ('cached_input','reasoning') AND NOT attisdropped) +
+		(SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid='ledger'::regclass AND attname IN ('cached_input_rate','reasoning_rate','cached_tokens','reasoning_tokens') AND NOT attisdropped)
+		FROM ledger_currency WHERE id=1 AND version=1 AND code IN ('CNY','USD')`).Scan(&aliases, &columns); err != nil {
+		return err
+	}
+	if !aliases {
+		if _, err = tx.ExecContext(ctx, aliasSchema); err != nil {
+			return err
+		}
+	}
+	if columns == 0 {
+		if _, err = tx.ExecContext(ctx, strings.ReplaceAll(rateSchema, " INTEGER ", " BIGINT ")); err != nil {
+			return err
+		}
+	} else if columns != 6 {
+		return errors.New("incomplete PostgreSQL billing rates schema")
 	}
 	if err = tx.Commit(); err != nil {
 		return err

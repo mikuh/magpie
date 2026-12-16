@@ -653,6 +653,11 @@ cannot claim those prefixes. For [prepaid organization keys](organization-billin
 `identifyCaller` and
 `organizationGuard` enforce a separate route allowlist. `handle` dispatches
 these calls to `organizationTurn` to reserve funds before middleware.
+[`ReserveModel`](../../internal/billing/ledger.go) resolves a price alias
+in the same transaction. Routing uses the resolved ID. For alias calls,
+[`withMemberNames`](../../internal/gateway/member.go) preserves the
+requested alias in ordinary and streamed replies across retries.
+Personal keys continue to use their own model and reply settings.
 `serveTurn` is the common routing implementation behind `serve` and
 `serveWithMiddleware`. Its final normalized usage settles the client turn.
 `accountAllowed` excludes subscription accounts throughout this route.

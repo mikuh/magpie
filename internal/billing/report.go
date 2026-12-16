@@ -168,7 +168,7 @@ func (out *Report) load(tx *sql.Tx, where string, args []any, beforeID string, e
 	if platform {
 		orgName, orgJoin = "o.name", " JOIN orgs o ON o.id=l.org_id"
 	}
-	query := entryColumns + "''," + orgName + `,coalesce(k.name,''),coalesce(k.masked,'')
+	query := "''," + orgName + `,coalesce(k.name,''),coalesce(k.masked,'')
 		FROM (SELECT * FROM ledger WHERE ` + where + " ORDER BY at DESC,seq DESC LIMIT " + strconv.Itoa(limit+1) + ") l" + orgJoin + `
 		LEFT JOIN keys k ON k.org_id=l.org_id AND k.id=l.key_id ORDER BY l.at DESC,l.seq DESC`
 	out.Entries, err = readEntries(tx, query, args...)

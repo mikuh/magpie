@@ -25,6 +25,7 @@ function billing(events) {
   const charge = { ...info, kind: "charge", keyID: key.id, keyName: key.name, masked: key.masked, model: "relay/m",
     input: 10, output: 2, amount: "0.000001", inputRate: "0.025", outputRate: "0.125", orgFactor: "1.2", modelFactor: "0.75" };
   const charges = Array.from({ length: 101 }, (_, i) => ({ ...charge, id: "charge-" + (i + 1) }));
+  Object.assign(charges[0], { cachedTokens: 6, reasoningTokens: 1, cachedInputRate: "0", reasoningRate: "0.000033" });
   const credit = { ...info, id: "credit-1", kind: "credit", amount: "125.000001", note: "入账 <invoice>" };
   return async route => {
     const request = route.request(), url = new URL(request.url());
@@ -46,9 +47,12 @@ function billing(events) {
         view.orgs.push(org);
         return json({ org });
       }
-      case "/price":
-        view.prices.push(body);
+      case "/price": {
+        const price = view.prices.find(p => p.model === body.model);
+        if (price) Object.assign(price, body);
+        else view.prices.push({ alias: "", ...body });
         return json({ ok: true });
+      }
       case "/report": {
         const creditOnly = query.kind === "credit";
         const empty = query.orgID === other.id;
@@ -180,6 +184,133 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     assert.deepEqual(errors, []);
   });
 
+  test(`${engine} zh: archived keys provide usage only, and imported amounts have no invented price`, async t => {
+    const { page, errors } = await open(t, engine, "pricing", true);
+    const stats = { calls: 1, input: 50, output: 15, spent: "85" };
+    const org = { ...stats, id: "historic", name: "旧账单", balance: "0", debt: "0", held: "0", factor: "1" };
+    const key = { ...stats, id: "old", orgID: org.id, name: "Archive", archived: true, masked: "", off: false, copyable: true };
+    const data = { orgs: [org], keys: [key], prices: [], entries: [], holds: [], currency: "CNY", backend: "postgres" };
+    await page.route("**/api/billing", route => route.fulfill({ json: data }));
+    const tx = { kind: "charge", id: "charge-old", orgID: org.id, orgName: org.name, keyID: key.id, keyName: key.name,
+      model: "relay/m", at: "2026-07-01T04:30:00Z", input: 50, output: 15, amount: "85", note: "图片用量 <image> × 2" };
+    await page.route("**/api/billing/report?*", route => {
+      assert.deepEqual(Object.fromEntries(new URL(route.request().url()).searchParams), { kind: "charge", orgID: org.id, keyID: key.id });
+      return route.fulfill({ json: { currency: "CNY", totals: stats, entries: [tx], more: false } });
+    });
+    await openPage(page, "organizations");
+    const box = page.locator("#billing");
+    await click(page, box.locator(".bill-org"));
+    assert.equal(await box.locator(".bp-metric strong").nth(1).textContent(), "0");
+    assert.equal(await box.locator(".bill-archived").textContent(), "仅历史用量");
+    assert.equal(await box.locator(".bill-key .bill-copy-key, .bill-key-state, .bill-legacy").count(), 0);
+    await narrowFits(page, box);
+    await click(page, box.locator(".bill-key .bill-open-usage"));
+    const report = page.locator(".billing-report");
+    await click(page, report.locator(".br-details"));
+    assert.equal(await report.locator(".br-amount").textContent(), "−¥85.00");
+    const detail = await report.locator(".br-rates").textContent();
+    assert.match(detail, /历史消费按原始金额入账/);
+    assert.match(detail, /图片用量 <image> × 2/);
+    assert.doesNotMatch(detail, /¥|每百万|undefined/);
+    await narrowFits(page, report);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine} zh: narrow pricing supports model aliases, overrides, zero and inherited rates`, async t => {
+    const { page, errors, last, events } = await open(t, engine, "pricing", true);
+    await page.setViewportSize({ width: 390, height: 680 });
+    const prices = page.locator("#billingPrices"), editor = page.locator("#modal .bill-edit");
+    const find = prices.locator(".bill-search"), row = prices.locator(".bill-price");
+    const field = name => editor.locator(`input[name="${name}"]`);
+    const save = () => editor.locator(".bar .primary").click();
+    const error = editor.locator(".bill-err");
+    const writes = () => events.filter(e => e.action === "/price").length;
+    await click(page, prices.locator(".bill-add"));
+    assert.match(await editor.textContent(), /原模型 ID.*别名.*价格相同/);
+    assert.match(await editor.textContent(), /区分大小写/);
+    const body = { model: "relay/m", input: "1.25", output: "2", factor: "1.1", currency: "CNY", off: true };
+    for (const name of ["model", "input", "output", "factor"]) await field(name).fill(body[name]);
+    await editor.getByRole("checkbox").check();
+    for (const bad of ["bad name", "a".repeat(129), "name/", "_bad", " "]) {
+      await field("alias").fill(bad);
+      await save();
+      await error.waitFor();
+      assert.match(await error.textContent(), /1–128/);
+    }
+    await field("alias").fill(body.model);
+    await save();
+    await error.getByText(/重复/).waitFor();
+    assert.ok(await error.evaluate(e => {
+      const r = e.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight && e.contains(document.elementFromPoint(r.left + 10, r.top + 8));
+    }), "the alias error stays in view above Save");
+    assert.equal(writes(), 0);
+    await field("alias").fill("Studio-1");
+    for (const [name, value] of [["cachedInput", "-1"], ["reasoning", "0.1000001"]]) {
+      await field(name).fill(value);
+      await save();
+      await error.getByText(/最多保留 6 位小数/).waitFor();
+      await field(name).fill("");
+    }
+    assert.equal(writes(), 0);
+    await field("cachedInput").fill("0");
+    await field("reasoning").fill("0.000009");
+    await page.route("**/api/billing/price", route => route.fulfill({
+      status: 409, json: { code: "billing_conflict", error: "This billing change conflicts with an existing record. Refresh and check the details." },
+    }), { times: 1 });
+    await save();
+    await error.getByText(/模型 ID、别名和币种/).waitFor();
+    assert.equal(await field("alias").inputValue(), "Studio-1");
+    await save();
+    await row.locator(".bill-alias code").waitFor();
+    assert.deepEqual(last("price").body, { ...body, alias: "Studio-1", cachedInput: "0", reasoning: "0.000009" });
+    const rates = row.locator(".bill-special-rate > span:last-child");
+    assert.deepEqual(await rates.allTextContents(), ["¥0.00", "¥0.000009"]);
+    await find.fill("studio");
+    await row.waitFor();
+    assert.match(await row.textContent(), /relay\/m/);
+    await narrowFits(page, prices);
+
+    // Disabled prices still own both their ID and their alias.
+    await click(page, prices.locator(".bill-add"));
+    await field("model").fill("Studio-1");
+    await save();
+    await error.getByText(/已用作别名/).waitFor();
+    await field("model").fill("other/m");
+    for (const conflict of [body.model, "Studio-1"]) {
+      await field("alias").fill(conflict);
+      await save();
+      await error.getByText(/重复/).waitFor();
+    }
+    assert.equal(writes(), 1);
+    await page.keyboard.press("Escape");
+    await page.locator("#modal").waitFor({ state: "hidden" });
+    await click(page, row.locator("button"));
+    assert.equal(await field("alias").inputValue(), "Studio-1");
+    const alias = "A-1_2.3:group/" + "x".repeat(114);
+    await field("alias").fill(alias);
+    await save();
+    await row.locator(".bill-alias code").getByText(alias, { exact: true }).waitFor();
+    assert.deepEqual(last("price").body, { ...body, alias });
+    assert.deepEqual(await rates.allTextContents(), ["¥0.00", "¥0.000009"]);
+    await narrowFits(page, prices);
+    await find.fill("group/");
+    await click(page, row.locator("button"));
+    await field("alias").fill("");
+    await field("cachedInput").fill("");
+    await field("reasoning").fill("");
+    await save();
+    await row.locator(".bill-alias").waitFor({ state: "detached" });
+    await row.waitFor();
+    assert.deepEqual(last("price").body, { ...body, alias: "", cachedInput: "", reasoning: "" });
+    assert.deepEqual(await rates.allTextContents(), ["跟随输入价", "跟随输出价"]);
+    await find.fill("group/");
+    await row.waitFor({ state: "hidden" });
+    await find.fill("relay/m");
+    await row.waitFor();
+    assert.deepEqual(errors, []);
+  });
+
   test(`${engine}: the platform sidebar leads to independent pricing and organization pages`, async t => {
     const { page, last, errors } = await open(t, engine, "organizations");
     const orgs = page.locator("#billing"), prices = page.locator("#billingPrices"), editor = page.locator("#modal .bill-edit");
@@ -282,6 +413,10 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     await click(page, first.locator(".br-details"));
     const rates = report.locator(".br-rates:visible").first();
     for (const value of ["0.025", "0.125", "1.2", "0.75"]) assert.ok((await rates.textContent()).includes(value));
+    assert.match(await rates.textContent(), /Cached tokens in input \(6\).*Reasoning tokens in output \(1\)/);
+    assert.match(await rates.textContent(), /cache read ¥0\.00 · reasoning ¥0\.000033/);
+    await click(page, report.locator(".br-details").nth(1));
+    assert.match(await report.locator(".br-rates:visible").nth(1).textContent(), /cache read ¥0\.025 · reasoning ¥0\.125/);
     // One long wheel movement brings the pager into view below all 100 rows.
     await page.mouse.wheel(0, 20000);
     await click(page, report.locator(".br-next"));

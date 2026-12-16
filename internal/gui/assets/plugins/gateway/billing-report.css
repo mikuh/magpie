@@ -67,7 +67,8 @@
 .br-details svg { vertical-align: middle; }
 .br-details[aria-expanded=true] svg { transform: rotate(180deg); }
 .br-entry + tr td { border-top: 1px dashed var(--line); color: var(--fg-2); }
-.br-rates { margin-top: 4px; }
+.br-rates { display: grid; gap: 4px; margin-top: 4px; }
+.br-charge-note { color: var(--fg); white-space: pre-wrap; }
 .br-table tbody:last-child tr:last-child td { border-radius: 0 0 14px 14px; }
 .br-pager { margin: 14px 0; justify-content: center; gap: 12px; }
 

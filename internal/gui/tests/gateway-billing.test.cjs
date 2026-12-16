@@ -23,7 +23,7 @@ function ledger(events) {
     switch (action) {
       case "": return json({ currency: "CNY", backend: "postgres", orgs, prices, keys, holds, entries });
       case "/price":
-        prices[0] = b;
+        prices[0] = { ...prices[0], ...b };
         break;
       case "/org":
         orgs[0] = { ...counts, id: "org", balance: "0", held: "0", debt: "0", adminEnabled: false, ...org, ...b };
@@ -115,8 +115,12 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await options.getByText("group/fast", { exact: true }).waitFor();
       assert.equal(await options.getByText("plan/m", { exact: true }).count(), 0);
       await options.getByText("relay/m", { exact: true }).click();
+      if (lang !== "en") assert.doesNotMatch(await ed.textContent(), /Model alias|One case-sensitive alias/);
+      await fill("alias", "Studio.v2");
       await fill("input", "1,2");
       await fill("output", "2.000005");
+      await fill("cachedInput", "0");
+      await fill("reasoning", ",000123");
       await fill("factor", "0.00001");
       await save();
       await ed.locator(".bill-err").waitFor();
@@ -125,13 +129,29 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await save();
       await closed();
       await box.locator(".bill-price").waitFor();
-      assert.deepEqual(events.find((x) => x.action === "/price"), { action: "/price", currency: "CNY", model: "relay/m", input: "1.2", output: "2.000005", factor: "1.05", off: false });
+      assert.deepEqual(events.find((x) => x.action === "/price"), { action: "/price", currency: "CNY", model: "relay/m", alias: "Studio.v2",
+        input: "1.2", output: "2.000005", cachedInput: "0", reasoning: "0.000123", factor: "1.05", off: false });
+      assert.match(await box.locator(".bill-special-rate").textContent(), /¥0\.00 · .*¥0\.000123/);
+      const search = box.locator(".bill-search");
+      await search.fill("unknown");
+      await box.locator(".bill-price").waitFor({ state: "hidden" });
+      await search.fill("STUDIO");
+      await box.locator(".bill-alias code").waitFor();
+      assert.equal(await box.locator(".bill-alias code").textContent(), "Studio.v2");
       await click(".bill-price button");
+      assert.equal(await ed.locator('[name="alias"]').inputValue(), "Studio.v2");
+      assert.equal(await ed.locator('[name="cachedInput"]').inputValue(), "0");
+      assert.equal(await ed.locator('[name="reasoning"]').inputValue(), "0.000123");
       await fill("output", ".000001");
       await save();
       await closed();
       await box.locator(".bill-price").getByText("¥0.000001", { exact: false }).waitFor();
-      assert.equal(events.filter((x) => x.action === "/price").at(-1).currency, "CNY");
+      const update = events.filter((x) => x.action === "/price").at(-1);
+      assert.equal(update.currency, "CNY");
+      for (const field of ["alias", "cachedInput", "reasoning"]) {
+        assert.ok(!Object.hasOwn(update, field), "a price-only edit preserves concurrent changes to " + field);
+      }
+      assert.equal(await box.locator(".bill-alias code").textContent(), "Studio.v2");
       await click('[data-seg="orgs"]');
       await click(".bill-add");
       await fill("name", "Acme");
@@ -275,6 +295,72 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     assert.equal(writes.length, 1);
     assert.equal(writes[0].currency, "USD");
     assert.equal(writes[0].amount, "0.000001");
+  });
+
+  test(`${engine}: manual settlement requires each separately priced subset and still allows a release`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 390, height: 810 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(5000);
+    page.setDefaultNavigationTimeout(60000);
+    const resolutions = [];
+    const org = { id: "acme", name: "Acme", factor: "1", balance: "1", held: "3", debt: "0", spent: "0", input: 0, output: 0, calls: 0 };
+    const hold = { orgID: org.id, kind: "hold", model: "relay/m", at: new Date(Date.now() - 48 * 3600000).toISOString(),
+      amount: "1", inputRate: "1", outputRate: "3", cachedInputRate: "0", reasoningRate: "0.5", modelFactor: "1", orgFactor: "1" };
+    const holds = [{ ...hold, id: "split" }, { ...hold, id: "same", reasoningRate: "3.00" }, { ...hold, id: "release" }];
+    await page.route("**/*", fixture("zh", "dark", [], { lan: true, keys: [] }));
+    await page.route("**/api/billing", (route) => route.fulfill({ json: { currency: "CNY", orgs: [org], prices: [], keys: [], entries: [], holds } }));
+    await page.route("**/api/billing/resolve", (route) => {
+      resolutions.push(route.request().postDataJSON());
+      holds.shift();
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.goto("http://magpie.test/?view=gateway");
+    const click = async (btn) => { await reach(page, btn); await btn.click(); };
+    await click(page.locator("#foldBilling"));
+    await click(page.locator("#billing .bill-org"));
+    const ed = page.locator("#modal .bill-edit"), submit = ed.locator(".bar .primary");
+    const fill = (name, value) => ed.locator(`input[name="${name}"]`).fill(value);
+    const open = async (id, input, output) => {
+      await click(page.locator("#billing .bill-entry").filter({ hasText: id }).locator(".bill-resolve"));
+      await fill("input", input);
+      await fill("output", output);
+    };
+    const invalid = async (reason) => {
+      await submit.click();
+      await ed.locator(".bill-err").filter({ hasText: reason }).waitFor();
+      assert.equal(await page.locator("dialog.action-confirm").count(), 0);
+    };
+    const settle = async (summary) => {
+      await submit.click();
+      assert.match(await page.locator("#actionConfirmMessage").textContent(), summary);
+      await page.locator("dialog.action-confirm .primary").click();
+      await page.locator("#modal").waitFor({ state: "hidden" });
+    };
+    await open("split", "7", "3");
+    await invalid(/缓存读取/);
+    for (const n of ["-1", "1.5", "9007199254740992"]) {
+      await fill("cachedTokens", n);
+      await invalid(/非负整数/);
+    }
+    await fill("cachedTokens", "8");
+    await invalid(/不能超过 7/);
+    await fill("cachedTokens", "0");
+    await invalid(/推理/);
+    await fill("reasoningTokens", "4");
+    await invalid(/不能超过 3/);
+    assert.equal(resolutions.length, 0);
+    await fill("reasoningTokens", "3");
+    await settle(/缓存读取 Token 0.*推理 token 3/i);
+    await open("same", "0", "3");
+    await settle(/3/);
+    await open("release", "0", "0");
+    await settle(/释放预扣/);
+    assert.deepEqual(resolutions, [
+      { id: "split", input: 7, output: 3, cachedTokens: 0, reasoningTokens: 3 },
+      { id: "same", input: 0, output: 3 },
+      { id: "release", input: 0, output: 0 },
+    ]);
   });
 
   test(`${engine}: usage, outstanding charges, previous prices and recovery belong to the selected organization`, async (t) => {

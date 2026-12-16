@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -82,6 +84,136 @@ func TestOrganizationBillingGateway(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("upstream calls = %d", calls.Load())
+	}
+}
+
+// Exercise Chat directly and Responses and Messages translated through it.
+// Only the client sees the alias. The vendor and the ledger use their own IDs.
+func TestOrganizationModelAlias(t *testing.T) {
+	const alias = "team/fast"
+	reply := servedBy(provider.Chat, "m1-vendor")
+	h, org, key := orgGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if got := modelOf(body); got != "m1" {
+			t.Errorf("upstream received %q instead of m1", got)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		reply(w, r)
+	})
+	price := billing.Price{Model: "plan/m1", Alias: alias, Input: "1", Output: "2", Factor: "3"}
+	if err := billing.SetPrice(price); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/models", "/v1/models"} {
+		if ids := keyListedIDs(t, h, key, path); !slices.Equal(ids, []string{price.Model, alias}) {
+			t.Fatalf("%s: %v", path, ids)
+		}
+	}
+	if w := keyDo(h, key, "POST", "/chat/completions", strings.Replace(orgChat, price.Model, alias, 1)); w.Code != 402 {
+		t.Fatalf("alias without funds: %d %s", w.Code, w.Body)
+	}
+	if err := billing.Credit(org.ID, "1", "fund", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range agentRoutes[:3] {
+		for _, stream := range []bool{false, true} {
+			body := strings.Replace(route.body, "relay/m", alias, 1)
+			if stream {
+				body = strings.TrimSuffix(body, "}") + `,"stream":true}`
+			}
+			w := keyDo(h, key, "POST", route.path, body)
+			names := modelsNamed(w.Body.String(), stream)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "hi") || len(names) == 0 {
+				t.Fatalf("%s stream=%t: %d %s", route.name, stream, w.Code, w.Body)
+			}
+			for _, name := range names {
+				if name != alias {
+					t.Fatalf("%s stream=%t: client received model %q", route.name, stream, name)
+				}
+			}
+		}
+	}
+	v, err := billing.Snapshot()
+	if err != nil || len(v.Holds) > 0 || len(v.Entries) != 7 || v.Orgs[0].Calls != 6 || v.Orgs[0].Spent != "0.000084" {
+		t.Fatalf("settlement %v: %+v", err, v)
+	}
+	for _, entry := range v.Entries {
+		if entry.Kind == "charge" && (entry.Model != price.Model || entry.Input != 5 || entry.Output != 2) {
+			t.Fatalf("charged wrong product or usage: %+v", entry)
+		}
+	}
+}
+
+func TestOrganizationAliasScope(t *testing.T) {
+	// The alias is also the real name of an unpriced model on the gateway.
+	// An ordinary caller must still reach that model without prepaid billing.
+	h, org, key := orgGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, strings.Replace(orgReply, "Hi!", modelOf(body), 1))
+	})
+	if err := billing.Credit(org.ID, "1", "fund", ""); err != nil {
+		t.Fatal(err)
+	}
+	_, ordinary := newCaller(t, "ordinary")
+	price := billing.Price{Model: "plan/m1", Alias: "plan/m2", Input: "1", Output: "2"}
+	ask := func(token, model string, want int, text string) {
+		t.Helper()
+		w := keyDo(h, token, "POST", "/v1/chat/completions", strings.Replace(orgChat, price.Model, model, 1))
+		if w.Code != want || !strings.Contains(w.Body.String(), text) {
+			t.Fatalf("%s: %d %s", model, w.Code, w.Body)
+		}
+	}
+	if err := billing.SetPrice(price); err != nil {
+		t.Fatal(err)
+	}
+	ask(key, price.Model, 200, `"content":"m1"`)
+	ask(key, price.Alias, 200, `"content":"m1"`)
+	ask(ordinary[0], price.Alias, 200, `"content":"m2"`)
+	price.Off = true
+	if err := billing.SetPrice(price); err != nil {
+		t.Fatal(err)
+	}
+	if ids := keyListedIDs(t, h, key, "/v1/models"); len(ids) != 0 {
+		t.Fatalf("disabled price still offered: %v", ids)
+	}
+	ask(key, price.Model, 403, "model_not_priced")
+	ask(key, price.Alias, 403, "model_not_priced")
+	ask(ordinary[0], price.Alias, 200, `"content":"m2"`)
+	v, err := billing.Snapshot()
+	if err != nil || len(v.Holds) != 0 || v.Orgs[0].Calls != 2 {
+		t.Fatalf("unexpected billing activity: %v %+v", err, v)
+	}
+}
+
+func TestOrganizationDetailedPrices(t *testing.T) {
+	h, org, key := orgGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, orgReply)
+	})
+	if err := billing.Credit(org.ID, "1", "fund", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The provider reports 30 input including 12 cached, and 5 output
+	// including 2 reasoning. The effective multiplier is 3 × 0.5.
+	for _, tc := range []struct{ cached, reasoning, amount string }{
+		{"0.25", "4", "0.000053"},
+		{"0", "0", "0.000036"},
+		{"", "", "0.00006"},
+	} {
+		price := billing.Price{Model: "plan/m1", Input: "1", Output: "2", CachedInput: tc.cached, Reasoning: tc.reasoning, Factor: "3"}
+		if err := billing.SetPrice(price); err != nil {
+			t.Fatal(err)
+		}
+		w := keyDo(h, key, "POST", "/v1/chat/completions", orgChat)
+		v, err := billing.Snapshot()
+		if w.Code != 200 || err != nil || len(v.Holds) > 0 || len(v.Entries) < 2 {
+			t.Fatalf("price %+v: %d %s, %v %+v", price, w.Code, w.Body, err, v)
+		}
+		e := v.Entries[0]
+		if e.Amount != tc.amount || e.Input != 30 || e.Output != 5 || e.CachedTokens != 12 || e.ReasoningTokens != 2 {
+			t.Fatalf("charge at %+v = %+v, want %s", price, e, tc.amount)
+		}
 	}
 }
 

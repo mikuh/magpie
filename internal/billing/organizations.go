@@ -26,7 +26,12 @@ type Org struct {
 	Calls        int64  `json:"calls"`
 }
 
+// Historical imports use disabled, non-authenticating identities to
+// preserve per-key statements without importing customer credentials.
+func archivedKey(id string) bool { return strings.HasPrefix(id, "archive_") }
+
 type Key struct {
+	Archived bool   `json:"archived,omitempty"`
 	Copyable bool   `json:"copyable"`
 	ID       string `json:"id"`
 	OrgID    string `json:"orgID"`
@@ -129,6 +134,9 @@ func issueKey(orgID, name, adminSecret string, asAdmin bool) (Key, string, error
 }
 
 func SetKeyOff(id string, off bool) error {
+	if archivedKey(id) {
+		return ErrNotFound
+	}
 	return transact(write, func(tx *sql.Tx) error {
 		return updateOne(tx, "UPDATE keys SET off=$1 WHERE id=$2", off, id)
 	})
@@ -140,7 +148,8 @@ func scanKey(row interface{ Scan(...any) error }) (Key, error) {
 	var k Key
 	var spent int64
 	err := row.Scan(&k.ID, &k.OrgID, &k.Name, &k.Masked, &k.Off, &spent, &k.Input, &k.Output, &k.Calls)
-	k.Copyable = strings.HasPrefix(k.Masked, Prefix)
+	k.Archived = archivedKey(k.ID)
+	k.Copyable = !k.Archived && strings.HasPrefix(k.Masked, Prefix)
 	k.Spent = money(spent)
 	return k, err
 }
@@ -158,7 +167,7 @@ func Authenticate(secret string) (Key, error) {
 			FROM keys k JOIN orgs o ON o.id=k.org_id WHERE k.digest=$1 AND k.off=false AND o.off=false`, digest[:]))
 		return err
 	})
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrNotFound) {
+	if k.Archived || errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrNotFound) {
 		return Key{}, ErrDenied
 	}
 	if err != nil {

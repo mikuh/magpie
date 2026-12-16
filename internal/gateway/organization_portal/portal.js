@@ -172,13 +172,15 @@ function drawOverview() {
     metric("可用余额（" + currency + "）", money(org.balance), "预扣中 " + money(org.held)),
     metric("累计消费", money(org.spent), currency === "CNY" ? "人民币结算" : "原账本以美元结算"),
     metric("累计 Token", count(org.input + org.output), "输入 " + count(org.input) + " · 输出 " + count(org.output)),
-    metric("累计调用", count(org.calls), "启用密钥 " + keys.filter(k => !k.off).length + " / " + keys.length),
+    metric("累计调用", count(org.calls), "启用密钥 " + keys.filter(k => !k.off).length + " / " + keys.filter(k => !k.archived).length),
   );
   byID("create").disabled = org.off;
   const rows = keys.map(key => {
     const access = el("div", null, "key-access");
     access.append(el("code", key.masked));
-    if (key.copyable === true) {
+    if (key.archived) {
+      access.replaceChildren(el("small", "仅历史用量"));
+    } else if (key.copyable === true) {
       const copy = el("button", "复制密钥", "link");
       copy.setAttribute("aria-live", "polite");
       copy.disabled = org.off;
@@ -193,8 +195,8 @@ function drawOverview() {
     toggle.disabled = org.off;
     toggle.onclick = () => openEditor(key);
     return [
-      [el("strong", key.name), access], el("span", key.off ? "已停用" : "使用中", key.off ? "inactive" : "active"),
-      count(key.calls), count(key.input), count(key.output), el("strong", money(key.spent)), [details, toggle],
+      [el("strong", key.name), access], el("span", key.archived ? "已归档" : key.off ? "已停用" : "使用中", key.off ? "inactive" : "active"),
+      count(key.calls), count(key.input), count(key.output), el("strong", money(key.spent)), key.archived ? [details] : [details, toggle],
     ];
   });
   byID("key-list").replaceChildren(table(["密钥名称", "状态", "调用次数", "输入 Token", "输出 Token", "累计消费", "操作"],
@@ -459,10 +461,16 @@ function renderLedger({ entries, totals }) {
     const key = keys.get(e.keyID);
     const prices = e.inputRate && e.outputRate ? [
       "输入 " + money(e.inputRate), el("small", "输出 " + money(e.outputRate)),
+      ...(e.cachedInputRate ? [el("small", "缓存读取 " + money(e.cachedInputRate))] : []),
+      ...(e.reasoningRate ? [el("small", "推理 " + money(e.reasoningRate))] : []),
       el("small", "模型 ×" + e.modelFactor + " · 组织 ×" + e.orgFactor),
-    ] : "—";
+    ] : key?.archived ? "按原始账单入账" : "—";
+    const tokens = ["输入 " + count(e.input), el("small", "输出 " + count(e.output))];
+    if (e.cachedTokens) tokens.push(el("small", "其中缓存读取 " + count(e.cachedTokens)));
+    if (e.reasoningTokens) tokens.push(el("small", "其中推理 " + count(e.reasoningTokens)));
+    if (e.note) tokens.push(el("small", e.note));
     return [when, [el("strong", e.model), el("small", e.keyName || key?.name || e.keyID), el("code", e.masked || key?.masked)],
-      ["输入 " + count(e.input), el("small", "输出 " + count(e.output))], prices, el("strong", "−" + money(e.amount))];
+      tokens, prices, el("strong", "−" + money(e.amount))];
   });
   byID("entries").replaceChildren(table(columns, rows, mode, credit ? "没有符合条件的充值记录。" : "没有符合条件的消费记录。"));
 }

@@ -135,6 +135,9 @@ func AdminIssueKey(secret, name string) (Key, string, error) {
 
 func AdminSetKeyOff(secret, id string, off bool) error {
 	return withAdmin(secret, write, func(tx *sql.Tx, orgID, _ string) error {
+		if archivedKey(id) {
+			return ErrNotFound
+		}
 		return updateOne(tx, "UPDATE keys SET off=$1 WHERE id=$2 AND org_id=$3", off, id, orgID)
 	})
 }

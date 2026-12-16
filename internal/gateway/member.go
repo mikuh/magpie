@@ -110,7 +110,14 @@ func replyNamingOf(r *http.Request) replyNaming {
 // member (noteMember), for a reply from protocol from to a request that
 // asked for model asked. The func returned writes what it holds, once
 // the handler is done.
-func withMemberNames(w http.ResponseWriter, r *http.Request, from provider.Protocol, asked string) (http.ResponseWriter, *http.Request, func()) {
+func withMemberNames(w http.ResponseWriter, r *http.Request, from provider.Protocol, asked string, charge *orgCharge) (http.ResponseWriter, *http.Request, func()) {
+	if charge != nil && charge.alias != "" {
+		// The organization asked for this alias even if a different member
+		// answers. Leave the writer out of the context so retries cannot
+		// change that public name. Routing and usage retain the real model.
+		mw := &memberWriter{w: w, naming: nameMember, member: charge.alias, paths: memberPathsOf(from)}
+		return mw, r, mw.finish
+	}
 	naming := replyNamingOf(r)
 	if naming == nameVendor || naming == nameAsked && (asked == "" || magpieAliasAsked(asked)) {
 		return w, r, func() {}

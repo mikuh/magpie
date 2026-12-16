@@ -268,7 +268,7 @@ magpie plugin options model-map '{"mapping": {"fast": "deepseek/deepseek-chat"}}
 
 | | |
 | :-- | :-- |
-| **[组织计费](docs/organization-billing.zh-CN.md)** | 在「网关 → 组织计费」设置模型价格和系数，为组织充值并签发登录令牌。组织管理员可在 `/organization/` 自助管理密钥、查询用量和导出对账单。支持 SQLite 和 PostgreSQL，新账本用人民币计价 |
+| **[组织计费](docs/organization-billing.zh-CN.md)** | 在「模型定价」设置模型别名、价格和系数，在「组织管理」为组织充值并签发登录令牌。组织管理员可在 `/organization/` 自助管理密钥、查询用量和导出对账单。支持 SQLite 和 PostgreSQL，新账本用人民币计价 |
 | **局域网** | 打开「局域网共享」，给每个客户端一个命名的网关 key，各自设每天、每周或每月的 token 和花费上限 |
 | **[远程 magpie](https://usemagpie.ai/docs/zh/remote)** | 笔记本用台式机上那个 magpie 的 provider、账号和路由组，同时照样配置自己的 Agent |
 | **[Docker](https://usemagpie.ai/docs/zh/docker)** | 在服务器或 NAS 上跑 `ghcr.io/yetone/magpie`，用 Web 界面管理 |

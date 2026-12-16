@@ -78,6 +78,14 @@ body.window.billing-platform :is(#view-organizations, #view-pricing, #view-billi
 .bp-cell small { display: none; }
 .bp-cell { font-size: 13px; user-select: text; -webkit-user-select: text; }
 .bp-model { color: var(--fg); font-size: 13px; user-select: text; -webkit-user-select: text; }
+.bill-alias { display: flex; align-items: baseline; gap: 6px; margin-top: 4px; font-size: 12px; line-height: 1.5; user-select: text; -webkit-user-select: text; }
+.bill-alias span { flex: none; color: var(--ctl-fg); }
+.bill-alias code { min-width: 0; color: var(--accent); overflow-wrap: anywhere; }
+.bp-model > code { font-size: 13px; }
+.bp-cell .bill-special-rate { margin-top: 6px; display: grid; font-size: 12px; color: var(--ctl-fg); }
+.bill-special-rate > span:last-child { color: var(--fg-2); }
+.bill-edit .bar { flex-wrap: wrap; }
+.bill-edit .bar > .bill-err { flex-basis: 100%; margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
 #billing.billing-page .bill-org {
   display: flex;
   align-items: center;
@@ -114,6 +122,7 @@ body.window.billing-platform :is(#view-organizations, #view-pricing, #view-billi
 #billing .bill-copy-key svg, .bill-secret .copy svg { width: 16px; height: 16px; }
 #billing .bill-copy-key:disabled { opacity: .55; cursor: progress; }
 #billing .bill-legacy { flex-basis: 100%; color: var(--ctl-fg); font-size: 12px; line-height: 1.5; }
+#billing .bill-archived { color: var(--ctl-fg); font-size: 12px; }
 @container (min-width: 931px) {
   .bp-org-row .bp-cell, #billing .bp-columns > :not(:first-child) { text-align: right; }
 }

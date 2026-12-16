@@ -159,13 +159,27 @@ func (s *Server) organizationTurn(w http.ResponseWriter, r *http.Request, from p
 		return
 	}
 	noteAsked(r.Context(), model)
-	id, err := billing.Reserve(access.Caller(r.Context()).KeyID, model, int64(len(body)), output)
+	id, product, err := billing.ReserveModel(access.Caller(r.Context()).KeyID, model, int64(len(body)), output)
 	if err != nil {
 		orgError(w, from, err)
 		return
 	}
 	w.Header().Set("X-Magpie-Billing-ID", id)
 	charge := orgCharge{limit: int(output)}
+	if product != model {
+		// The alias belongs to the price schedule. Apply the same gateway
+		// normalization as a direct request for its target before routing.
+		real, err := validateModel(product)
+		if err != nil {
+			if err := billing.Release(id); err != nil {
+				log.Printf("organization reservation %s needs reconciliation: %v", id, err)
+			}
+			orgError(w, from, billing.ErrUnpriced)
+			return
+		}
+		charge.alias = model
+		body = rewriteModel(body, real)
+	}
 	// Intentionally leave the hold open on panic. Never release money
 	// when we don't know how much the upstream already generated.
 	s.serveWithMiddleware(w, agentTurn(r), from, body, body, &charge)
@@ -308,6 +322,7 @@ func orgText(v any, depth int) bool {
 }
 
 type orgCharge struct {
+	alias                 string
 	limit                 int
 	usage                 Usage
 	answered, interrupted bool
@@ -344,5 +359,5 @@ func (c *orgCharge) finish(id string) error {
 	if in == 0 && u.Output == 0 {
 		return errors.New("upstream reported no usage")
 	}
-	return billing.Settle(id, in, int64(u.Output))
+	return billing.SettleUsage(id, in, int64(u.Output), int64(u.CacheRead), int64(u.Reasoning))
 }

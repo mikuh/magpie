@@ -121,19 +121,24 @@ func billingAction(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		return nil, billing.CreditIn(currency, orgID, amount, requestID, note)
 	case "price":
-		var p billing.Price
+		var p billing.PriceUpdate
 		if !billing.DecodeFields(w, r, map[string]any{
 			"currency": &currency, "model": &p.Model, "input": &p.Input, "output": &p.Output, "factor": &p.Factor, "off": &p.Off,
-		}) || p.Factor == "" {
+			"alias": &p.Alias, "cachedInput": &p.CachedInput, "reasoning": &p.Reasoning,
+		}, "alias", "cachedInput", "reasoning") || p.Factor == "" {
 			return nil, billing.ErrInvalid
 		}
-		return nil, billing.SetPriceIn(currency, p)
+		return nil, billing.UpdatePriceIn(currency, p)
 	case "resolve":
 		var input, output int64
-		if !billing.DecodeFields(w, r, map[string]any{"id": &id, "input": &input, "output": &output}) {
+		var cachedTokens, reasoningTokens *int64
+		if !billing.DecodeFields(w, r, map[string]any{
+			"id": &id, "input": &input, "output": &output,
+			"cachedTokens": &cachedTokens, "reasoningTokens": &reasoningTokens,
+		}, "cachedTokens", "reasoningTokens") {
 			return nil, billing.ErrInvalid
 		}
-		return nil, billing.Resolve(id, input, output)
+		return nil, billing.ResolveUsage(id, input, output, cachedTokens, reasoningTokens)
 	default:
 		return nil, billing.ErrNotFound
 	}

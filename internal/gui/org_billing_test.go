@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"database/sql"
 	"encoding/csv"
 	"errors"
 	"io"
@@ -39,6 +40,7 @@ func TestOrganizationBillingAdminOnly(t *testing.T) {
 		{"GET", "/billing/report?kind=charge"},
 		{"GET", "/billing/export.csv?kind=credit"},
 		{"POST", "/billing/credit"},
+		{"POST", "/billing/resolve"},
 		{"POST", "/billing/price"},
 		{"POST", "/billing/key"},
 		{"POST", "/billing/key-reveal"},
@@ -517,5 +519,108 @@ func TestOrganizationBillingReports(t *testing.T) {
 	}
 	if row["组织 ID"] != first || row["组织名称"] != "'@团队" || row["充值金额"] != "1.5" || row["备注"] != "' =1+2" {
 		t.Fatalf("wrong or unsafe CSV fields: %v", row)
+	}
+}
+
+func TestOrganizationBillingPriceAlias(t *testing.T) {
+	sandboxHome(t)
+	h := Handler(nil, nil)
+	save := func(model, extra string, want int) {
+		t.Helper()
+		body := `{"currency":"CNY","model":"` + model + `","input":"1","output":"2","factor":"1","off":false` + extra + `}`
+		billingRequest(t, h, "price", body, want)
+	}
+	alias := func(want string) {
+		t.Helper()
+		got := billingRequest(t, h, "", "", 200).Get("prices.0.alias")
+		if !got.Exists() || got.String() != want {
+			t.Fatalf("listed alias = %q, want %q", got.Raw, want)
+		}
+	}
+	save("relay/m", `,"alias":"short:v1"`, 200)
+	alias("short:v1")
+	save("relay/m", "", 200)
+	alias("short:v1")
+	save("short:v1", "", 409)
+	save("relay/n", `,"alias":"short:v1"`, 409)
+	for _, bad := range []string{`null`, `true`, `"bad alias"`, `"a","alias":"b"`} {
+		save("relay/m", `,"alias":`+bad, 400)
+	}
+	alias("short:v1")
+	save("relay/m", `,"alias":""`, 200)
+	alias("")
+	save("short:v1", "", 200)
+	save("relay/m", `,"alias":"short:v1"`, 409)
+}
+
+func TestOrganizationBillingOptionalRates(t *testing.T) {
+	sandboxHome(t)
+	h := Handler(nil, nil)
+	save := func(extra string, want int) {
+		t.Helper()
+		body := `{"currency":"CNY","model":"relay/m","input":"1","output":"2","factor":"1","off":false` + extra + `}`
+		billingRequest(t, h, "price", body, want)
+	}
+	wantRates := func(cached, reasoning string) {
+		t.Helper()
+		price := billingRequest(t, h, "", "", 200).Get("prices.0")
+		for field, want := range map[string]string{"cachedInput": cached, "reasoning": reasoning, "alias": "short"} {
+			if got := price.Get(field); got.Type != gjson.String || got.String() != want {
+				t.Fatalf("%s = %q, want %q", field, got.Raw, want)
+			}
+		}
+	}
+	save(`,"alias":"short"`, 200)
+	wantRates("", "")
+	save(`,"cachedInput":"0","reasoning":"0.000001"`, 200)
+	save("", 200)
+	wantRates("0", "0.000001")
+	save(`,"reasoning":"0.000000"`, 200)
+	wantRates("0", "0")
+	save(`,"cachedInput":"0.25"`, 200)
+	save(`,"reasoning":""`, 200)
+	wantRates("0.25", "")
+	for _, field := range []string{"cachedInput", "reasoning"} {
+		for _, bad := range []string{`null`, `0`, `"-1"`, `"0.0000001"`, `" "`, `"1e3"`, `"0","` + field + `":"1"`} {
+			save(`,"`+field+`":`+bad, 400)
+		}
+	}
+	wantRates("0.25", "")
+	save(`,"cachedInput":""`, 200)
+	wantRates("", "")
+}
+
+func TestOrganizationBillingResolveUsage(t *testing.T) {
+	sandboxHome(t)
+	h := Handler(nil, nil)
+	post := func(action, body string) gjson.Result {
+		t.Helper()
+		return billingRequest(t, h, action, body, 200)
+	}
+	org := post("org", `{"name":"Team","factor":"1"}`).Get("org.id").String()
+	key := post("key", `{"orgID":"`+org+`","name":"Build"}`).Get("key.id").String()
+	post("credit", `{"orgID":"`+org+`","amount":"1","currency":"CNY","requestID":"first"}`)
+	post("price", `{"model":"plan/m","factor":"1","currency":"CNY","input":"1","output":"2","cachedInput":"0","reasoning":"4","off":false}`)
+	id, err := billing.Reserve(key, "plan/m", 10, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(appdir.Config(), "billing.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE ledger SET at=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"id":"` + id + `","input":10,"output":4`
+	for _, extra := range []string{"", `,"cachedTokens":0`, `,"reasoningTokens":0`, `,"cachedTokens":null,"reasoningTokens":1`, `,"cachedTokens":2,"reasoningTokens":"1"`, `,"cachedTokens":2,"cachedTokens":3,"reasoningTokens":1`, `,"cachedTokens":11,"reasoningTokens":1`, `,"cachedTokens":2,"reasoningTokens":5`} {
+		billingRequest(t, h, "resolve", body+extra+"}", 400)
+	}
+	post("resolve", body+`,"cachedTokens":6,"reasoningTokens":1}`)
+	view := post("", "")
+	// Four regular input, six free cache hits, three output and one reasoning.
+	if view.Get("orgs.0.spent").String() != "0.000014" || view.Get("holds.#").Int() != 0 || view.Get("entries.0.cachedTokens").Int() != 6 || view.Get("entries.0.reasoningTokens").Int() != 1 {
+		t.Fatal("reconciliation lost the token breakdown or charged the wrong amount")
 	}
 }

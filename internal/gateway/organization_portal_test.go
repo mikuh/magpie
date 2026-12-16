@@ -119,7 +119,7 @@ func TestOrganizationPortal(t *testing.T) {
 	file := call(admin, "export.csv", "", 200)
 	rows, err := csv.NewReader(file.Body).ReadAll()
 	check(err)
-	if len(rows) != 3 || len(rows[0]) != 18 || rows[1][8] != "'@team" || rows[1][9] != issued.Key.Masked || rows[1][6] != "0.00006" || rows[2][5] != "1" || rows[2][17] != "' =1+1" || !strings.HasPrefix(rows[0][0], "\ufeff") {
+	if len(rows) != 3 || len(rows[0]) != 22 || rows[1][8] != "'@team" || rows[1][9] != issued.Key.Masked || rows[1][6] != "0.00006" || rows[2][5] != "1" || rows[2][17] != "' =1+1" || !strings.HasPrefix(rows[0][0], "\ufeff") {
 		t.Fatalf("bad export %+v", rows)
 	}
 	call(admin, "key-state", `{"id":"`+issued.Key.ID+`"}`, 400)
