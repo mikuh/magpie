@@ -67,7 +67,7 @@ fi
 compose "$release" pull --policy missing db edge
 compose "$release" run --rm --no-deps -T --entrypoint caddy edge validate --config /etc/caddy/Caddyfile
 compose "$release" up -d --wait --wait-timeout 120 --no-recreate db
-compose "$release" exec -T db psql -U postgres -d magpie -Atc "SELECT rolcanlogin AND NOT rolsuper FROM pg_roles WHERE rolname='magpie'" | grep -qx t
+compose "$release" exec -T db psql -U postgres -d magpie -Atc "SELECT rolcanlogin AND NOT rolsuper FROM pg_roles WHERE rolname='magpie'" </dev/null | grep -x t >/dev/null
 if [[ -n $previous && $previous != "$release" ]]; then
   backup=$root/backups/$(date -u +%Y%m%dT%H%M%SZ)
   install -d -m 700 "$backup"
@@ -77,40 +77,65 @@ if [[ -n $previous && $previous != "$release" ]]; then
 fi
 
 activate() {
-  compose "$1" up -d --no-deps --wait --wait-timeout 150 app
+  compose "$1" up -d --no-deps --wait --wait-timeout 150 app || return 1
   # Check a real billing read before switching HTTPS. Never place the web
   # token in argv, the build context or the deployment log.
-  key=$(compose "$1" exec -T app sed -n 's/.*?k=\([0-9a-f]\{32\}\).*/\1/p' /tmp/web-startup | head -n1)
-  [[ $key =~ ^[0-9a-f]{32}$ ]]
+  local key
+  key=$(compose "$1" exec -T app sed -n '/magpie web on/{s/.*?k=\([0-9a-f]\{32\}\).*/\1/p;q;}' /tmp/web-startup </dev/null) || return 1
+  [[ $key =~ ^[0-9a-f]{32}$ ]] || return 1
   printf 'cookie = "magpie_web_3430=%s"\n' "$key" |
     curl --noproxy '*' -fsS --max-time 20 --config - http://127.0.0.1:3430/api/billing |
-    grep '"backend":"postgres"' >/dev/null
+    grep '"backend":"postgres"' >/dev/null || return 1
   unset key
   compose "$1" up -d --no-deps --wait --wait-timeout 60 edge
 }
-rollback() {
-  trap - ERR
-  if [[ -n $previous && $previous != "$release" ]]; then
-    echo 'Verification failed. Restoring the previous application and edge, keeping all ledger writes.' >&2
-    activate "$previous"
-  fi
-  exit 1
-}
-trap rollback ERR
-activate "$release"
 probe() {
   curl --noproxy '*' -sS -o /dev/null --connect-timeout 4 --max-time 8 --resolve "$domain:443:127.0.0.1" -w '%{http_code}' "https://$domain$1"
 }
-for attempt in {1..36}; do
-  if [[ $(probe /organization/ 2>/dev/null) == 200 ]]; then break; fi
-  sleep 5
-done
-[[ $(probe /organization/) == 200 ]]
-[[ $(probe /organization/api/overview) == 401 ]]
-[[ $(probe /v1/models) == 401 ]]
-[[ $(probe /api/billing) == 404 ]]
-[[ $(probe /v1/magpie/admin/) == 404 ]]
-trap - ERR
+verify() {
+  local attempt
+  for attempt in {1..36}; do
+    if [[ $(probe /organization/ 2>/dev/null) == 200 ]]; then break; fi
+    if ((attempt % 6 == 0)); then echo 'Waiting for a trusted HTTPS certificate and the portal.'; fi
+    sleep 5
+  done
+  [[ $(probe /organization/) == 200 ]] || return 1
+  [[ $(probe /organization/api/overview) == 401 ]] || return 1
+  [[ $(probe /v1/models) == 401 ]] || return 1
+  [[ $(probe /api/billing) == 404 ]] || return 1
+  [[ $(probe /v1/magpie/admin/) == 404 ]] || return 1
+}
+rollback() {
+  local status=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  if (( status == 0 )); then return; fi
+  echo 'Deployment interrupted or verification failed. Closing public ingress.' >&2
+  compose "$release" stop edge
+  if [[ -n $previous && $previous != "$release" ]]; then
+    echo 'Restoring the previous application and edge, keeping all ledger writes.' >&2
+    if activate "$previous" && verify; then
+      echo 'The previous version passed verification.' >&2
+    else
+      compose "$previous" stop edge
+      echo 'Recovery failed. Inspect the containers before reopening the public endpoint.' >&2
+    fi
+  fi
+  exit "$status"
+}
+
+# Both releases use the same internal DNS name. Keep the old edge
+# from serving a candidate until its authenticated billing probe passes.
+trap rollback EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [[ $previous != "$release" ]]; then
+  compose "$release" stop edge
+fi
+activate "$release"
+verify
 ln -sfn "$release" "$root/.next"
 mv -Tf "$root/.next" "$root/current"
+trap - EXIT HUP INT TERM
 printf 'Verified %s at https://%s/organization/\n' "$revision" "$domain"

@@ -1,6 +1,7 @@
 """Run with python3 deploy/billing/test_edge.py and Caddy 2 on PATH or in CADDY."""
 
 import http.client
+import json
 import os
 import shutil
 import socket
@@ -35,6 +36,9 @@ class Gateway(BaseHTTPRequestHandler):
     def answer(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.server.requests.put((self.command, self.path, self.headers, body))
+        if self.headers.get("X-Fixture-Disconnect"):
+            self.close_connection = True
+            return
         self.send_response(200)
         self.send_header("Set-Cookie", "example=backend")
         self.send_header("X-Magpie-Billing-ID", "tx_fixture")
@@ -49,18 +53,14 @@ def local_config(port, upstream):
     # Keep the deployed handlers intact. Both listeners and certificate
     # issuance must stay local, even on a machine with Caddy already running.
     source = Path(__file__).with_name("Caddyfile").read_text()
-    _, end, routes = source.partition("\n}\n")
-    if not end or routes.count("{$DOMAIN} {") != 1 or routes.count("app:3425") != 1:
+    issuer = next((line for line in source.splitlines() if line.strip().startswith("acme_ca ")), "")
+    if not issuer or source.count("{$DOMAIN} {") != 1 or source.count("app:3425") != 1:
         raise ValueError("check the Caddyfile site and upstream before running locally")
-    routes = routes.replace("app:3425", f"127.0.0.1:{upstream}")
-    routes = routes.replace("{$DOMAIN} {", f"https://127.0.0.1:{port} {{\n\tbind 127.0.0.1")
-    return """{
-    admin off
-    auto_https disable_redirects
-    local_certs
-    skip_install_trust
-}
-""" + routes
+    source = source.replace(issuer, (
+        "\tadmin off\n\tauto_https disable_redirects\n\tlocal_certs\n\tskip_install_trust"
+    ))
+    source = source.replace("app:3425", f"127.0.0.1:{upstream}")
+    return source.replace("{$DOMAIN} {", f"https://127.0.0.1:{port} {{\n\tbind 127.0.0.1")
 
 
 class Edge(unittest.TestCase):
@@ -84,7 +84,8 @@ class Edge(unittest.TestCase):
             cls.port = sock.getsockname()[1]
         (home / "Caddyfile").write_text(local_config(cls.port, gateway.server_port))
         env = dict.fromkeys(("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"), tmp.name)
-        with (home / "log").open("wb") as log:
+        cls.log = home / "log"
+        with cls.log.open("wb") as log:
             edge = subprocess.Popen(
                 [str(Path(binary).resolve()), "run", "--config", "Caddyfile"],
                 cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -141,6 +142,31 @@ class Edge(unittest.TestCase):
                     self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
                     self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
                     self.assertRegex(headers.get("Strict-Transport-Security", ""), r"max-age=[1-9]")
+
+    def test_proxy_error_log(self):
+        # Disconnect before sending response headers so Caddy generates a
+        # real 502. Assert the error was logged before checking redaction.
+        headers = {
+            "Authorization": "Bearer fixture-auth",
+            "X-API-Key": "fixture-api",
+            "x-goog-api-key": "fixture-goog",
+            "X-Fixture-Disconnect": "fixture-other",
+        }
+        path = "/v1/models?key=fixture-key&extra=fixture-query"
+        status, _, _ = self.request("GET", path, headers=headers)
+        self.assertEqual(status, 502)
+        _, uri, upstream, _ = self.requests.get_nowait()
+        self.assertEqual(uri, path)
+        for name, value in headers.items():
+            self.assertEqual(upstream.get(name), value)
+        log = self.log.read_text()
+        entries = [json.loads(line) for line in log.splitlines() if line.startswith("{")]
+        errors = [e for e in entries if e.get("status") == 502]
+        self.assertTrue(errors, "expected a logged 502")
+        self.assertNotIn("fixture-", log)
+        for error in errors:
+            self.assertNotIn("headers", error["request"])
+            self.assertEqual(error["request"]["uri"], "/v1/models")
 
     def test_oversized_request(self):
         # Expect lets the edge reject the declared length before any upload.

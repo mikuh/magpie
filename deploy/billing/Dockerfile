@@ -1,4 +1,4 @@
-# Only used when deploying from a git archive without a prebuilt binary.
+# Build the exact archived revision without copying runtime configuration.
 FROM golang:1.26.8-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -6,7 +6,7 @@ COPY third_party ./third_party
 RUN go mod download
 COPY . .
 ARG RELEASE
-RUN CGO_ENABLED=0 GOMAXPROCS=2 go build -p 2 -trimpath -buildvcs=false \
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOMAXPROCS=2 go build -p 2 -trimpath -buildvcs=false \
     -tags nogui,grpcnotrace -ldflags="-s -w -X main.version=${RELEASE}" -o /out/magpie .
 
 FROM alpine:3.23

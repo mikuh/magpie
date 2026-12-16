@@ -25,14 +25,14 @@
 ./deploy/billing/update.sh my-server
 ```
 
-新提交会触发数据库逻辑备份和配置归档，位置为 `backups/<UTC 时间>/`。另行加密保存异机副本，包括首次生成的凭证和证书。清理旧备份前先验证可以恢复。单机更新会短暂中断连接，建议低峰操作。脚本验证平台后台确实读取 PostgreSQL，再经 HTTPS 检查组织门户、未鉴权请求和平台路径隔离。验证失败时尝试恢复上一版本的应用和代理，保留数据库后续写入。破坏性数据库变更须单独安排迁移和恢复演练。需要手工回退时，从此前部署过的兼容提交重新执行更新脚本。
+新提交会触发数据库逻辑备份和配置归档，位置为 `backups/<UTC 时间>/`。另行加密保存异机副本，包括首次生成的凭证和证书。清理旧备份前先验证可以恢复。单机更新会短暂中断连接，建议低峰操作。脚本验证平台后台确实读取 PostgreSQL，再经 HTTPS 检查组织门户、未鉴权请求和平台路径隔离。验证失败或脚本收到中断信号时，尝试恢复上一版本的应用和代理，保留数据库后续写入。首次部署失败或旧版恢复后仍然无法验证时，脚本会停止公网代理。首次安装失败时可在排查端口、DNS、网络和容器日志后重试原命令，不要删除已有数据目录。破坏性数据库变更须单独安排迁移和恢复演练。需要手工回退时，从此前部署过的兼容提交重新执行更新脚本。
 
 在服务器查看运行状态。不要执行会删除数据库和证书卷的 `down -v`。
 
 ```bash
-cd /opt/magpie-billing/current
+cd -P /opt/magpie-billing/current
 docker compose --env-file compose.env ps
 docker compose --env-file compose.env logs --tail 30 edge
 ```
 
-开发时可运行 `python3 -B deploy/billing/test_edge.py -v`，用本机 Caddy 测试临时 HTTPS 站点。可通过 `CADDY` 指定可执行文件。
+开发时可运行 `python3 -B deploy/billing/test_edge.py -v`，用本机 Caddy 测试临时 HTTPS 站点。可通过 `CADDY` 指定可执行文件。运行 `python3 -B deploy/billing/test_switch.py -v` 可用替身检查版本切换、终止信号及回退行为，无需访问服务器。

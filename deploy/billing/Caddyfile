@@ -1,5 +1,13 @@
 {
 	acme_ca https://acme-v02.api.letsencrypt.org/directory
+
+	# Proxy failures include the original request even with access logs off.
+	log default {
+		format filter {
+			request>headers delete
+			request>uri regexp `[?].*$` ""
+		}
+	}
 }
 
 (gateway) {

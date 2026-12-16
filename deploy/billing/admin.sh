@@ -8,8 +8,8 @@ opts=(-o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInt
 if [[ -n ${MAGPIE_SSH_CONFIG:-} ]]; then opts+=(-F "$MAGPIE_SSH_CONFIG"); fi
 exec ssh "${opts[@]}" -T -L 127.0.0.1:3430:127.0.0.1:3430 "$target" '
   set -eu
-  cd /opt/magpie-billing/current
+  cd -P /opt/magpie-billing/current
   echo "Private administrator link. Ctrl-C closes the tunnel."
-  docker compose --env-file compose.env exec -T app sed -n "/magpie web on/{p;q;}" /tmp/web-startup
+  docker compose --env-file compose.env exec -T app sed -n "/magpie web on/{p;q;}" /tmp/web-startup </dev/null
   cat >/dev/null
 '
