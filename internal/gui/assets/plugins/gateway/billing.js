@@ -291,6 +291,7 @@ export async function loadBilling() {
     const why = el("div", "bill-bar bill-err", t(err.message));
     why.setAttribute("role", "alert");
     why.append(button(t("Try again"), "", loadBilling));
+    current?.reports?.leaveReport(box);
     box.replaceChildren(why);
   } finally {
     if (n === read) box.removeAttribute("aria-busy");

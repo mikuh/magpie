@@ -274,7 +274,9 @@ function fixture(lang, theme, events, options = {}) {
     if (url.pathname === "/api/usage/requests/export") { events.push({ action: "export", query: url.search }); return json({ path: "~/Downloads/keys.csv", rows: ledger(url.searchParams).total }); }
     if (url.pathname === "/api/usage/quotas") return json([]);
     if (url.pathname.startsWith("/api/")) return json({});
-    const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
+    const file = ["/plugins/gateway/trend.js", "/plugins/gateway/trend.css"].includes(url.pathname)
+      ? path.join(assets, "../../billing/chart", path.basename(url.pathname))
+      : path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
     await route.fulfill({ body: await fs.readFile(file), contentType: { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)] });
   };
 }

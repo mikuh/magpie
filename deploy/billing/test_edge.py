@@ -18,6 +18,7 @@ from queue import Queue
 
 READ = (
     "/organization/", "/organization/portal.js", "/organization/portal.css",
+    "/organization/trend.js", "/organization/trend.css",
     "/organization/api/overview", "/organization/api/history?kind=charge&keyID=first",
     "/organization/api/export.csv?kind=credit&from=2026-01-01", "/v1/models",
 )

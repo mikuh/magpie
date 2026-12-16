@@ -28,6 +28,13 @@ on demand without sending the value to the host clipboard API. The customer-faci
 [portal](../../internal/gateway/organization_portal.go) lives on the
 gateway port and has its own authentication and assets.
 
+Both charge reports embed [spending trends](organization-billing.md#spending-trends).
+[`billingRoutes`](../../internal/gui/org_billing.go) mounts the shared
+[script and stylesheet](../../internal/billing/chart/assets.go) under
+`/plugins/gateway/`. The [report page](../../internal/gui/assets/plugins/gateway/billing-report.js)
+loads the styles on demand. The portal serves the same files under
+`/organization/` and keeps display choices in the current session.
+
 In the [billing deployment](../../deploy/billing/README.zh-CN.md),
 [`StartWeb`](../../internal/gui/web.go) also wraps the GUI with
 [`publicAdmin`](../../internal/gui/web_admin.go) when

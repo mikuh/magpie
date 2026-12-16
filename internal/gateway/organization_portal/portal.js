@@ -1,5 +1,7 @@
 // A standalone gateway page. Only this module holds the organization
 // credential. An old request must never redraw the page after sign-out.
+import { renderTrend } from "./trend.js";
+
 const byID = id => document.getElementById(id);
 const el = (tag, text, className) => {
   const node = document.createElement(tag);
@@ -17,6 +19,7 @@ const editor = byID("editor");
 
 let session, editing, copying, exporting = false;
 let mode = "keys", keyID = "", historyRead = 0, cursors = [], nextID = "", applied;
+let disposeTrend;
 const money = value => {
   // Preserve fractional units down to 0.000001 without a float conversion.
   const [whole, fraction = ""] = value.split(".");
@@ -24,7 +27,14 @@ const money = value => {
     whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "." + fraction.replace(/0+$/, "").padEnd(2, "0");
 };
 
+function clearTrend() {
+  disposeTrend?.();
+  disposeTrend = undefined;
+  byID("trend").replaceChildren();
+}
+
 function logout(reason = "") {
+  clearTrend();
   session?.controller.abort();
   session = null;
   exporting = false;
@@ -95,7 +105,7 @@ byID("login").onsubmit = async event => {
   const token = byID("credential").value.trim();
   byID("credential").value = "";
   if (!token) return;
-  session = { token, controller: new AbortController() };
+  session = { token, controller: new AbortController(), trend: {} };
   byID("enter").disabled = byID("credential").disabled = true;
   byID("login-error").textContent = "";
   try {
@@ -343,9 +353,11 @@ function show(tab, key = "") {
   byID("ledger").hidden = byID("export").hidden = tab === "keys";
   byID("key-picker").hidden = tab !== "charge";
   byID("filters").reset();
-  if (tab === "keys") return;
+  if (tab === "keys") return clearTrend();
   pickKey(key);
-  byID("scope").textContent = "按北京时间筛选，含起止日期。汇总和导出包含全部匹配记录。";
+  byID("scope").textContent = tab === "charge" ?
+    "按北京时间筛选，含起止日期。汇总、趋势图和导出包含全部匹配记录。" :
+    "按北京时间筛选，含起止日期。汇总和导出包含全部匹配记录。";
   loadPage([]);
 }
 
@@ -415,6 +427,7 @@ async function loadPage(stack) {
   const read = ++historyRead, filter = query();
   const cursor = stack.length ? "&beforeID=" + encodeURIComponent(stack[stack.length - 1]) : "";
   applied = null;
+  clearTrend();
   byID("entries").replaceChildren(el("p", "正在加载…", "empty"));
   byID("totals").replaceChildren();
   byID("pager").hidden = byID("export").disabled = true;
@@ -428,6 +441,10 @@ async function loadPage(stack) {
       return;
     }
     renderLedger(page);
+    if (mode === "charge") {
+      // Use the dates sent with this report, even if the draft has changed.
+      disposeTrend = renderTrend(byID("trend"), page, { from, to, state: session.trend, money });
+    }
     cursors = stack;
     nextID = page.more && page.entries.length ? page.entries[page.entries.length - 1].id : "";
     byID("page").textContent = "第 " + (stack.length + 1) + " 页";

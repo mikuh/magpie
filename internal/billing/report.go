@@ -39,6 +39,9 @@ type Report struct {
 	Page
 	Totals Totals `json:"totals"`
 	More   bool   `json:"more"`
+	// Only charge reports include trends. Empty series encode as arrays.
+	Daily   []TrendPoint `json:"daily,omitzero"`
+	Monthly []TrendPoint `json:"monthly,omitzero"`
 }
 
 var (
@@ -96,7 +99,7 @@ func AdminReport(secret string, f Filter, export bool) (Report, error) {
 			return err
 		}
 		out.Currency = currency
-		return out.load(tx, where, args, f.BeforeID, export, false)
+		return out.load(tx, where, args, f, export, false)
 	})
 	if err != nil {
 		return Report{}, err
@@ -117,11 +120,15 @@ func PlatformReport(orgID string, f Filter, export bool) (Report, error) {
 	var out Report
 	err = withLedger(read, func(tx *sql.Tx, currency string) error {
 		out.Currency = currency
-		return out.load(tx, where, args, f.BeforeID, export, true)
+		return out.load(tx, where, args, f, export, true)
 	})
 	if errors.Is(err, ErrNotFound) && f.BeforeID == "" {
 		// A new SQLite installation has no ledger until the first write.
-		return Report{Page: Page{Currency: defaultCurrency, Entries: []Entry{}}, Totals: Totals{Spent: "0", Credited: "0"}}, nil
+		out = Report{Page: Page{Currency: defaultCurrency, Entries: []Entry{}}, Totals: Totals{Spent: "0", Credited: "0"}}
+		if !export && f.Kind == "charge" {
+			out.Daily, out.Monthly = []TrendPoint{}, []TrendPoint{}
+		}
+		return out, nil
 	}
 	if err != nil {
 		return Report{}, err
@@ -129,11 +136,15 @@ func PlatformReport(orgID string, f Filter, export bool) (Report, error) {
 	return out, nil
 }
 
-// Totals ignore the cursor. Both queries use a single snapshot. Export
+// Totals and trends ignore the cursor and share the page snapshot. Export
 // every matching page or fail before handing out a partial statement.
-func (out *Report) load(tx *sql.Tx, where string, args []any, beforeID string, export, platform bool) error {
+func (out *Report) load(tx *sql.Tx, where string, args []any, f Filter, export, platform bool) error {
 	var err error
-	if !export {
+	if !export && f.Kind == "charge" {
+		if err := out.chargeTrends(tx, where, args); err != nil {
+			return err
+		}
+	} else if !export {
 		var spent, credited int64
 		t := &out.Totals
 		err = tx.QueryRow(`SELECT count(*),count(key_id),coalesce(sum(input),0),coalesce(sum(output),0),
@@ -145,10 +156,10 @@ func (out *Report) load(tx *sql.Tx, where string, args []any, beforeID string, e
 		}
 		t.Spent, t.Credited = money(spent), money(credited)
 	}
-	if beforeID != "" {
+	if f.BeforeID != "" {
 		var at, seq int64
 		n := len(args) + 1
-		err = tx.QueryRow("SELECT at,seq FROM ledger WHERE "+where+" AND id=$"+strconv.Itoa(n), append(args, beforeID)...).Scan(&at, &seq)
+		err = tx.QueryRow("SELECT at,seq FROM ledger WHERE "+where+" AND id=$"+strconv.Itoa(n), append(args, f.BeforeID)...).Scan(&at, &seq)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}

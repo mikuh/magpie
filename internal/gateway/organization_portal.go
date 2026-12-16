@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/yetone/magpie/internal/billing"
+	"github.com/yetone/magpie/internal/billing/chart"
 )
 
 //go:embed organization_portal/index.html organization_portal/portal.css organization_portal/portal.js
@@ -39,6 +40,12 @@ func serveOrganizationPortal(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/organization/":
 		name, typ = "index.html", "text/html"
+	case "/organization/trend.js":
+		chart.Script(w, r)
+		return
+	case "/organization/trend.css":
+		chart.Style(w, r)
+		return
 	case "/organization/portal.css":
 		name, typ = "portal.css", "text/css"
 	case "/organization/portal.js":

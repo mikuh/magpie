@@ -60,7 +60,12 @@ function billing(events) {
         const start = query.beforeID ? rows.findIndex(e => e.id === query.beforeID) + 1 : 0;
         const totals = { count: rows.length, calls: 0, spent: "0", input: 0, output: 0, credited: "0" };
         if (!empty) Object.assign(totals, creditOnly ? { credited: credit.amount } : stats);
-        return json({ currency: view.currency, totals, entries: rows.slice(start, start + 100), more: rows.length > start + 100 });
+        const report = { currency: view.currency, totals, entries: rows.slice(start, start + 100), more: rows.length > start + 100 };
+        if (!creditOnly) {
+          report.daily = empty ? [] : [{ date, ...stats }];
+          report.monthly = empty ? [] : [{ date: date.slice(0, 7), ...stats }];
+        }
+        return json(report);
       }
       case "/export.csv":
         if (query.kind === "credit") return route.fulfill({ status: 413, json: { code: "billing_export_size", error: "Narrow the export range" } });
@@ -207,6 +212,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     await click(page, box.locator(".bill-key .bill-open-usage"));
     const report = page.locator(".billing-report");
     await click(page, report.locator(".br-details"));
+    assert.equal(await report.locator(".bt-chart").count(), 0, "older responses without series do not claim zero usage");
     assert.equal(await report.locator(".br-amount").textContent(), "−¥85.00");
     const detail = await report.locator(".br-rates").textContent();
     assert.match(detail, /历史消费按原始金额入账/);
@@ -386,11 +392,19 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
   });
 
   test(`${engine}: charge filters, historical rates, all-page totals and full CSV from the last page`, async t => {
-    const { page, last, errors } = await open(t, engine, "billing-usage");
+    const { page, last, errors, events } = await open(t, engine, "billing-usage");
     const report = page.locator('.billing-report[data-kind="charge"]');
     const first = report.locator(".br-entry").first();
+    const readout = report.locator(".bt-readout"), monthly = report.locator("button[data-period=month]");
     await first.waitFor();
     assert.deepEqual(last("report").query, { kind: "charge" });
+    await report.getByText("Spending trend", { exact: true }).waitFor();
+    assert.match(await readout.textContent(), /¥0\.000101/);
+    assert.equal(await readout.locator("time").getAttribute("datetime"), date, "the chart uses the same Beijing date as the ledger");
+    assert.equal(await report.locator("button[data-period=day]").textContent(), "Daily");
+    await click(page, monthly);
+    assert.equal(await monthly.getAttribute("aria-pressed"), "true");
+    assert.equal(events.filter(e => e.action === "/report").length, 1);
     await pick(page, report, "org", "Acme");
     await click(page, report.locator(".br-key"));
     const menu = page.locator(".proto-menu");
@@ -405,6 +419,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     const filter = { kind: "charge", orgID: "acme", keyID: "dev", ...period };
     assert.deepEqual(last("report").query, filter);
     assert.equal(await report.locator(".br-entry").count(), 100);
+    assert.equal(await monthly.getAttribute("aria-pressed"), "true");
     assert.match(await first.textContent(), /Acme/);
     assert.match(await first.textContent(), /Project Alpha/);
     assert.match(await first.textContent(), /relay\/m/);
@@ -423,6 +438,8 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     await report.getByText("charge-101", { exact: false }).first().waitFor();
     assert.equal(await report.locator(".br-entry").count(), 1);
     assert.deepEqual(last("report").query, { ...filter, beforeID: "charge-100" });
+    assert.equal(await monthly.getAttribute("aria-pressed"), "true");
+    assert.match(await readout.textContent(), /¥0\.000101/, "trend includes all pages");
     const total = field => report.locator(`.br-total[data-field="${field}"] dd`).textContent();
     assert.equal(await total("calls"), "101");
     assert.equal(await total("input"), "1,010");
@@ -442,9 +459,106 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     await report.locator(".br-empty").waitFor();
     assert.deepEqual(last("report").query, { kind: "charge", orgID: "other", ...period }, "changing organizations clears the old key");
     assert.ok(!await first.isVisible());
+    await report.getByText("No usage in this period").waitFor();
+    assert.doesNotMatch(await report.innerText(), /0\.000101/);
     await click(page, report.locator(".br-reset"));
     await first.waitFor();
     assert.deepEqual(last("report").query, { kind: "charge" });
+    assert.match(await readout.textContent(), /¥0\.000101/);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine} zh: narrow spending trends follow applied filters and keep their period and metric`, async t => {
+    const { page, errors } = await open(t, engine, "organizations", true);
+    const queries = [];
+    const daily = [
+      { date, spent: "1.000001", input: 120, output: 6, calls: 1 },
+      { date: "2026-07-03", spent: "2.50", input: 400, output: 10, calls: 1 },
+    ];
+    const entries = daily.map((d, i) => ({
+      kind: "charge", id: "entry-" + i, orgID: "acme", orgName: "Acme", keyID: "dev", model: "relay/m",
+      at: d.date + "T04:00:00Z", input: d.input, output: d.output, amount: d.spent,
+    })).reverse();
+    await page.route("**/api/billing/report?*", route => {
+      const query = Object.fromEntries(new URL(route.request().url()).searchParams);
+      if (query.kind !== "charge") return route.fallback();
+      queries.push(query);
+      const single = query.to === date;
+      const stats = { spent: single ? "1.000001" : "3.500001", calls: single ? 1 : 2,
+        input: single ? 120 : 520, output: single ? 6 : 16 };
+      return route.fulfill({ json: {
+        currency: "CNY", more: false, totals: { ...stats, count: stats.calls, credited: "0" },
+        entries: single ? entries.slice(-1) : entries, daily: single ? daily.slice(0, 1) : daily, monthly: [{ date: "2026-07", ...stats }],
+      } });
+    });
+    await openPage(page, "billing-usage");
+    const report = page.locator('.billing-report[data-kind="charge"]');
+    const readout = report.locator(".bt-readout"), month = report.locator("button[data-period=month]");
+    const tokens = report.locator("button[data-metric=tokens]");
+    const plot = report.getByRole("slider");
+    await report.locator(".bt-chart").waitFor();
+    assert.match(await report.innerText(), /消费趋势/);
+    assert.equal(await report.locator("button[data-period=day]").textContent(), "日线");
+    assert.equal(await month.textContent(), "月线");
+    assert.equal(await report.locator("button[data-metric=spent]").textContent(), "消费金额");
+    assert.match(await readout.textContent(), /¥2\.50/);
+    assert.equal(await plot.getAttribute("aria-valuemax"), "3", "the day with no charge is still available");
+    await narrowFits(page, report);
+    await click(page, month);
+    assert.match(await readout.textContent(), /¥3\.500001/);
+    assert.equal(await readout.locator("time").getAttribute("datetime"), "2026-07");
+    await click(page, tokens);
+    assert.match(await readout.textContent(), /536/);
+    await pick(page, report, "org", "Acme");
+    await pick(page, report, "key", "Project Alpha");
+    await report.locator('input[name="from"]').fill("2026-06-30");
+    await report.locator('input[name="to"]').fill(date);
+    assert.equal(await plot.getAttribute("aria-valuemax"), "1");
+    assert.match(await readout.textContent(), /536/, "unapplied date does not change the graph");
+    assert.deepEqual(queries, [{ kind: "charge" }]);
+    await click(page, report.locator(".br-apply"));
+    await report.locator(".br-export:enabled").waitFor();
+    assert.deepEqual(queries[1], { kind: "charge", orgID: "acme", keyID: "dev", from: "2026-06-30", to: date });
+    assert.equal(await plot.getAttribute("aria-valuemax"), "2", "the selected interval includes a month without charges");
+    assert.equal(await month.getAttribute("aria-pressed"), "true");
+    assert.equal(await tokens.getAttribute("aria-pressed"), "true");
+    assert.match(await readout.textContent(), /126/);
+    await click(page, report.locator("button[data-metric=calls]"));
+    assert.equal(queries.length, 2, "the graph never fetches another statement");
+    await narrowFits(page, report);
+    await openPage(page, "credits");
+    await page.locator('.billing-report[data-kind="credit"] .br-entry').waitFor();
+    assert.equal(await page.locator(".bt-chart").count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine} zh: daily chart keeps both years legible on narrow screens`, async t => {
+    const { page, errors } = await open(t, engine, "organizations", true);
+    const daily = ["2025-12-30", "2026-01-02"].map(date => ({ date, spent: "2.32", input: 18, output: 4, calls: 1 }));
+    const entries = daily.map(d => ({
+      kind: "charge", id: "entry-" + d.date, at: d.date + "T02:00:00Z", orgID: "acme", keyID: "dev",
+      model: "relay/m", amount: d.spent, input: d.input, output: d.output,
+    })).reverse();
+    await page.route("**/api/billing/report?*", route => route.fulfill({ json: {
+      currency: "CNY", more: false, totals: { spent: "4.64", calls: 2, count: 2, input: 36, output: 8, credited: "0" },
+      entries, daily, monthly: daily.map(d => ({ ...d, date: d.date.slice(0, 7) })),
+    } }));
+    await openPage(page, "billing-usage");
+    const plot = page.locator(".billing-report").getByRole("slider");
+    await plot.getByText("2026-01-02", { exact: true }).waitFor();
+    // The middle of three days rounds toward the end. A full date at
+    // that point used to overlap the last label on a phone.
+    for (const width of [328, 356, 380]) {
+      await page.setViewportSize({ width, height: 850 });
+      await plot.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const labels = await plot.locator("svg text").evaluateAll(nodes => nodes.filter(n => n.textContent.includes("-")).map(n => {
+        const { left, right } = n.getBoundingClientRect();
+        return { date: n.textContent, left, right };
+      }));
+      assert.equal(labels[0].date, daily[0].date);
+      assert.equal(labels.at(-1).date, daily[1].date);
+      for (let i = 1; i < labels.length; i++) assert.ok(labels[i].left > labels[i - 1].right, width + "px: " + JSON.stringify(labels));
+    }
     assert.deepEqual(errors, []);
   });
 
@@ -457,6 +571,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     const tabs = page.locator("#nav button[data-view]:visible");
     assert.deepEqual(await tabs.evaluateAll(items => items.slice(0, 4).map(b => b.dataset.view)), views);
     assert.deepEqual(last("report").query, { kind: "credit" });
+    assert.equal(await report.locator(".bt-chart, button[data-period]").count(), 0);
     assert.equal(await report.locator(".br-key:visible").count(), 0);
     assert.match(await credit.textContent(), /入账 <invoice>/);
     assert.match(await credit.textContent(), /\+¥125\.000001/);

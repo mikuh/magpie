@@ -21,6 +21,20 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 )
 
+func TestOrganizationBillingTrendAssets(t *testing.T) {
+	sandboxHome(t)
+	app := webPageHandler(t, webHost{}, nil)
+	for file, typ := range map[string]string{"trend.js": "text/javascript", "trend.css": "text/css"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(method, "/plugins/gateway/"+file, nil))
+			if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), typ) || (w.Body.Len() > 0) != (method == "GET") {
+				t.Fatalf("%s %s: status %d type %q length %d", method, file, w.Code, w.Header().Get("Content-Type"), w.Body.Len())
+			}
+		}
+	}
+}
+
 func TestOrganizationBillingAdminOnly(t *testing.T) {
 	sandboxHome(t)
 	page := webPageHandler(t, webHost{}, nil)
@@ -486,6 +500,9 @@ func TestOrganizationBillingReports(t *testing.T) {
 	}
 	get("export.csv?kind=charge&beforeID=cursor", 400)
 	empty := get("report?kind=charge", 200)
+	if empty.Get("daily").Raw != "[]" || empty.Get("monthly").Raw != "[]" {
+		t.Fatalf("missing empty trends: %s", empty.Raw)
+	}
 	if empty.Get("entries").Raw != "[]" || empty.Get("currency").String() != "CNY" || empty.Get("totals.count").Raw != "0" || empty.Get("totals.spent").String() != "0" || empty.Get("totals.credited").String() != "0" || empty.Get("more").Raw != "false" {
 		t.Fatalf("empty report: %s", empty.Raw)
 	}
@@ -495,6 +512,9 @@ func TestOrganizationBillingReports(t *testing.T) {
 		billingRequest(t, h, "credit", `{"currency":"CNY","orgID":"`+id+`","amount":"1.5","requestID":"private-`+id+`","note":" =1+2"}`, 200)
 	}
 	page := get("report?kind=credit&orgID=", 200)
+	if page.Get("daily").Exists() || page.Get("monthly").Exists() {
+		t.Fatal("credit report included usage trends")
+	}
 	if page.Get("totals.count").Int() != 2 || page.Get("totals.credited").String() != "3" || page.Get("entries.#").Int() != 2 || strings.Contains(page.Raw, "private-") {
 		t.Fatalf("wrong platform report: %s", page.Raw)
 	}

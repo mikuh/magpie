@@ -95,7 +95,7 @@
 
 	@read {
 		method GET HEAD
-		path /organization/ /organization/portal.js /organization/portal.css /organization/api/overview /organization/api/history /organization/api/export.csv /v1/models
+		path /organization/ /organization/portal.js /organization/portal.css /organization/trend.js /organization/trend.css /organization/api/overview /organization/api/history /organization/api/export.csv /v1/models
 	}
 	@write {
 		method POST

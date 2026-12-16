@@ -9,11 +9,14 @@ import (
 	"strings"
 
 	"github.com/yetone/magpie/internal/billing"
+	"github.com/yetone/magpie/internal/billing/chart"
 )
 
 // Only the app and its signed-in web page manage prepaid accounts. Keep
 // these routes out of callerKeyRoutes, which the gateway admin API shares.
 func billingRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /plugins/gateway/trend.js", chart.Script)
+	mux.HandleFunc("GET /plugins/gateway/trend.css", chart.Style)
 	mux.HandleFunc("GET /api/billing", func(w http.ResponseWriter, r *http.Request) {
 		view, err := billing.Snapshot()
 		billingReply(w, view, err)

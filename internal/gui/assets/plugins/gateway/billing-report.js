@@ -1,8 +1,17 @@
 import { formatMoney, pricingDetails } from "./billing.js";
+import { renderTrend } from "./trend.js";
+
+// The shared chart stylesheet is served by the billing routes. Load it
+// once with this module, keeping the regular desktop shell independent.
+const style = document.createElement("link");
+style.rel = "stylesheet";
+style.href = new URL("./trend.css", import.meta.url).href;
+document.head.append(style);
 
 // Only applied filters survive a change of page. Keep the two reports
 // separate, and never put key names, masks or dates in browser history.
 const filters = { charge: {}, credit: {} };
+const trendState = {};
 const active = new WeakMap();
 
 export function leaveReport(box) {
@@ -171,6 +180,17 @@ export function renderReport(box, kind, data, preset) {
         : el("div", "br-empty", charge ? t("No matching charges") : t("No matching credits"));
       summary.append(csv);
       results.replaceChildren(summary, rows);
+      if (charge) {
+        const host = el("div");
+        rows.before(host);
+        // Bind the chart to the returned snapshot, even if the reader
+        // changed a date while waiting. A new page aborts this read too.
+        const dispose = renderTrend(host, report, {
+          from: saved.from, to: saved.to, state: trendState,
+          money: value => formatMoney(value, report.currency), labels: trendLabels(),
+        });
+        if (dispose) signal.addEventListener("abort", dispose, { once: true });
+      }
       cursors = stack;
       next = report.more && report.entries.at(-1)?.id;
       page.textContent = t("Page {n}", { n: cursors.length + 1 });
@@ -222,6 +242,17 @@ export function renderReport(box, kind, data, preset) {
 }
 
 const count = value => value.toLocaleString(intlLang());
+
+function trendLabels() {
+  // Like winWord, give "Daily" a separate sense from the update channel.
+  const period = s => I18N[locale]?.["trend: " + s] ?? t(s);
+  return {
+    title: t("Spending trend"), day: period("Daily"), month: period("Monthly"),
+    spent: t("Spend"), tokens: t("Tokens"), calls: t("Calls"),
+    empty: t("No usage in this period"), zone: t("Beijing time"),
+    previous: t("Previous period"), next: t("Next period"),
+  };
+}
 
 function totals({ currency, totals: sum }, charge) {
   const bar = el("div", "br-summary"), list = el("dl");

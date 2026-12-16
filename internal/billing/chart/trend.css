@@ -1,0 +1,113 @@
+/* The portal and platform have separate palettes. The chart follows the
+   surrounding panel, including the platform's dark and contrast themes. */
+.bt-chart {
+  --bt-color: var(--accent, var(--blue));
+  --bt-label: var(--fg-2, var(--quiet));
+  --bt-base: var(--card, var(--paper));
+  --bt-wash: var(--card-2, var(--wash));
+  container-type: inline-size;
+  font-size: 13px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  padding: 16px 0 12px;
+  border-top: 1px solid var(--line);
+}
+.br-results .bt-chart { margin: 0 18px 10px; }
+.bt-toolbar, .bt-heading, .bt-group, .bt-navigation, .bt-stat, .bt-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.bt-toolbar { gap: 10px; }
+.bt-heading { gap: 6px 10px; margin-right: auto; }
+.bt-heading strong { font-size: 15px; font-weight: 620; }
+.bt-zone, .bt-stat span, .bt-empty { font-size: 12px; color: var(--bt-label); }
+.bt-group {
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bt-wash);
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+.bt-chart .bt-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px 11px;
+  font: inherit;
+  font-weight: 500;
+  color: var(--bt-label);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bt-chart .bt-button[aria-pressed=true] {
+  color: var(--bt-color);
+  background: var(--bt-base);
+  font-weight: 600;
+  box-shadow: 0 1px 3px #0d1b3a1a, 0 0 0 1px #0d1b3a09;
+}
+.bt-chart .bt-button:hover:enabled { color: var(--bt-color); }
+.bt-chart .bt-button:disabled { opacity: .35; cursor: default; }
+.bt-chart :is(.bt-button, .bt-plot):focus-visible { outline: 2px solid var(--bt-color); outline-offset: 2px; }
+.bt-plot {
+  position: relative;
+  height: 192px;
+  min-width: 0;
+  margin: 14px 0 12px;
+  cursor: crosshair;
+  color: var(--bt-color);
+  touch-action: pan-y pinch-zoom;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.bt-plot svg { display: block; overflow: visible; }
+.bt-plot text { fill: var(--bt-label); font-size: 11px; }
+.bt-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 4; }
+.bt-line, .bt-guide { fill: none; stroke: currentColor; }
+.bt-line { stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+.bt-guide { stroke-width: 1.25; stroke-dasharray: 4 3; opacity: .65; }
+.bt-point, .bt-dot { fill: currentColor; stroke: var(--bt-base); stroke-width: 1.25; }
+.bt-dot { stroke-width: 2; }
+.bt-readout {
+  gap: 8px 24px;
+  padding: 8px 12px;
+  background: var(--bt-wash);
+  border-radius: 10px;
+}
+.bt-navigation { gap: 4px; }
+.bt-date { width: 11ch; text-align: center; font-weight: 550; }
+.bt-navigation .bt-button { padding: 5px; min-width: 30px; }
+.bt-navigation .bt-button:hover:enabled { background: var(--bt-base); }
+.bt-navigation svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.bt-stat { min-width: 0; gap: 2px 8px; }
+.bt-stat strong { font-size: 14px; font-weight: 580; overflow-wrap: anywhere; }
+.bt-stat.bt-active strong { color: var(--bt-color); }
+.bt-empty { padding: 14px 0 2px; }
+@container (max-width: 760px) {
+  .bt-readout { gap: 8px 14px; }
+  .bt-stat { align-items: flex-start; flex-direction: column; }
+  .bt-chart .bt-button { padding: 4px 8px; font-size: 12px; min-height: 32px; }
+}
+@container (max-width: 565px) {
+  .bt-toolbar { gap: 8px 4px; }
+  .bt-heading { width: 100%; }
+  .bt-toolbar .bt-group:last-child { margin-left: auto; }
+  .bt-plot { height: 165px; margin-top: 10px; }
+  .bt-readout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .85fr); padding: 6px 10px 10px; gap: 5px 8px; }
+  .bt-navigation { grid-column: 1 / -1; justify-content: space-between; }
+  .bt-stat strong { font-size: 13px; }
+}
+@container (max-width: 345px) {
+  .bt-chart .bt-button { padding: 4px 6px; }
+  .bt-readout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .bt-stat:nth-child(2) { grid-column: 1 / -1; }
+  .bt-stat { flex-direction: row; align-items: baseline; }
+}

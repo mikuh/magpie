@@ -191,6 +191,34 @@ filters. Credit notes are visible to customers. The operator's `requestID`
 is withheld. CSV timestamps use UTC+8. The exporter prefixes formula-like
 key names, model IDs and notes with an apostrophe.
 
+## Spending trends
+
+For `kind=charge`, the platform report and portal history include `daily`
+and `monthly` arrays in ascending order. Each point has a Beijing calendar
+`date` (`YYYY-MM-DD` or `YYYY-MM`), `spent` as a decimal string, `calls`,
+`input` and `output`. A free charge counts as a call. Only periods with
+charges appear. An empty result has two empty arrays. Credits, mixed
+history and CSV exports omit trends.
+
+[`Report.load`](../../internal/billing/report.go) applies the same scope,
+key and inclusive dates as the statement. Before applying the page cursor,
+[`chargeTrends`](../../internal/billing/trend.go) groups signed posting
+microseconds into UTC+8 days in the database. The monthly points and
+statement totals sum those daily rows using checked integer arithmetic.
+This keeps partial months within the selected dates and all results in
+the same transaction snapshot. An overflow fails the report.
+
+The [shared chart](../../internal/billing/chart/trend.js) fills gaps with
+zero values between the selected endpoints, using the first and last
+observations for missing bounds. It plots one of spending, total input
+plus output tokens, or calls. The readout formats the original amount.
+The two consoles switch period and metric without fetching another page.
+They dispose of the chart when the result is replaced or the user leaves.
+Older responses without series still show their original statements.
+See the [aggregation tests](../../internal/billing/trend_test.go), the
+[portal tests](../../internal/gui/tests/organization-portal.test.cjs)
+and the [platform tests](../../internal/gui/tests/billing-pages.test.cjs).
+
 ## Request and settlement
 
 1. [`identifyCaller`](../../internal/gateway/lan.go) recognizes

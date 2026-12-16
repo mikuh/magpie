@@ -62,7 +62,7 @@ func TestOrganizationPortal(t *testing.T) {
 		}
 		return w
 	}
-	for _, path := range []string{"", "portal.js", "portal.css"} {
+	for _, path := range []string{"", "portal.js", "portal.css", "trend.js", "trend.css"} {
 		w := keyDo(h, "", "GET", "/organization/"+path, "")
 		if w.Code != 200 || w.Body.Len() == 0 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 			t.Fatalf("shell %s: %d", path, w.Code)
@@ -115,6 +115,10 @@ func TestOrganizationPortal(t *testing.T) {
 	check(json.Unmarshal(call(admin, "history?kind=charge&keyID="+issued.Key.ID, "", 200).Body.Bytes(), &report))
 	if len(report.Entries) != 1 || report.Totals.Spent != "0.00006" || report.Totals.Input != 30 || report.Totals.Output != 5 || report.Entries[0].KeyName != "@team" {
 		t.Fatalf("wrong report: %+v", report)
+	}
+	if len(report.Daily) != 1 || len(report.Monthly) != 1 || report.Daily[0].Spent != report.Totals.Spent ||
+		report.Monthly[0].Spent != report.Totals.Spent || report.Monthly[0].Calls != 1 {
+		t.Fatalf("wrong key trends: %+v / %+v", report.Daily, report.Monthly)
 	}
 	file := call(admin, "export.csv", "", 200)
 	rows, err := csv.NewReader(file.Body).ReadAll()

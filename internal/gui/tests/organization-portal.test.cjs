@@ -7,6 +7,7 @@ const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
 const assets = path.join(__dirname, "../../gateway/organization_portal");
+const charts = path.join(__dirname, "../../billing/chart");
 const origin = "https://magpie.test";
 const admin = "sk-magpie-org-admin-" + "a".repeat(64), secret = "sk-org-" + "c".repeat(64);
 const production = "sk-org-" + "b".repeat(58) + "78ef24";
@@ -42,8 +43,10 @@ async function fixture(t, engine, width) {
     const json = (data, status = 200) => route.fulfill({ json: data, status });
     if (url.origin !== origin || !url.pathname.startsWith("/organization/")) return route.abort();
     const file = url.pathname.slice("/organization/".length) || "index.html";
-    const types = { "index.html": "text/html; charset=utf-8", "portal.css": "text/css", "portal.js": "text/javascript" };
-    if (types[file]) return route.fulfill({ contentType: types[file], headers: { "Content-Security-Policy": csp }, body: await fs.readFile(path.join(assets, file)) });
+    const types = { "index.html": "text/html; charset=utf-8", "portal.css": "text/css", "portal.js": "text/javascript",
+      "trend.css": "text/css", "trend.js": "text/javascript" };
+    const dir = file.startsWith("trend.") ? charts : assets;
+    if (types[file]) return route.fulfill({ contentType: types[file], headers: { "Content-Security-Policy": csp }, body: await fs.readFile(path.join(dir, file)) });
     const headers = await req.allHeaders(), args = Object.fromEntries(url.searchParams), body = req.postDataJSON();
     events.push({ file, args, body, headers });
     if (state.expired || headers.authorization !== "Bearer " + admin) return json({ error: "组织管理凭证无效" }, 401);
@@ -63,14 +66,17 @@ async function fixture(t, engine, width) {
         return json({ ok: true });
       case "api/history": {
         const credit = args.kind === "credit";
+        if (!credit && state.charges) return json({ currency: state.currency, ...state.charges });
         const tx = { id: "bill_001", kind: args.kind, at: "2026-06-30T18:40:02Z", orgID: org.id, amount: credit ? "300" : "0.000001" };
         const entry = credit ? { ...tx, note: "六月充值 <test>" } : { ...tx, model: "relay/conversation", keyID: key.id,
           keyName: key.name, masked: key.masked, input: 10, output: 2, inputRate: "0.025", outputRate: "0.125", orgFactor: "1.2", modelFactor: "0.75" };
         if (!credit && state.history) Object.assign(entry, state.history);
         const entries = credit || args.beforeID ? [{ ...entry, id: credit ? "credit-1" : "bill_101" }] :
           Array.from({ length: 100 }, (_, i) => ({ ...entry, id: "bill_" + String(i + 1).padStart(3, "0") }));
-        const totals = { credited: credit ? "300" : "0", spent: credit ? "0" : "0.000101", calls: 101, input: 1010, output: 202 };
-        return json({ entries, totals, currency: state.currency, more: entries.length === 100 });
+        const use = { spent: "0.000101", calls: 101, input: 1010, output: 202 };
+        const totals = credit ? { credited: "300", spent: "0", calls: 0, input: 0, output: 0 } : { ...use, credited: "0" };
+        const trend = credit ? {} : { daily: [{ date: "2026-07-01", ...use }], monthly: [{ date: "2026-07", ...use }] };
+        return json({ entries, totals, currency: state.currency, more: entries.length === 100, ...trend });
       }
       case "api/export.csv":
         return route.fulfill({ contentType: "text/csv; charset=utf-8", body: csv });
@@ -267,8 +273,14 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     assert.equal(await fits(), true);
     await login();
     await page.locator("#key-list tr").filter({ hasText: "生产服务" }).getByText("明细").click();
-    await page.getByText("¥0.000101").waitFor();
+    await page.locator("#totals").getByText("¥0.000101").waitFor();
     assert.deepEqual(events.at(-1).args, { kind: "charge", keyID: "key-a" });
+    const chart = page.locator("#trend .bt-chart");
+    await chart.locator(".bt-readout").filter({ hasText: "¥0.000101" }).waitFor();
+    assert.ok(await chart.evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+    await chart.locator('button[data-period="month"]').click();
+    await chart.locator('button[data-metric="calls"]').click();
+    assert.equal(events.length, 2, "switching period and metric uses the same report");
     assert.equal(await fits(), true);
     const first = page.locator("#entries tbody tr").first();
     assert.match(await first.textContent(), /2026\D+0?7\D+0?1\D+02:40:02/);
@@ -286,6 +298,10 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     const filters = { kind: "charge", keyID: "key-a", from: "2026-07-01", to: "2026-07-01" };
     assert.deepEqual(events.at(-1).args, { ...filters, beforeID: "bill_100" });
     assert.match(await page.locator("#totals").textContent(), /1,010/);
+    assert.equal(await chart.locator('[data-period="month"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await chart.locator('[data-metric="calls"]').getAttribute("aria-pressed"), "true");
+    assert.match(await chart.locator(".bt-readout").textContent(), /¥0\.000101/);
+    assert.equal(await fits(), true);
     const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#export").click()]);
     assert.equal(await fs.readFile(await download.path(), "utf8"), csv);
     assert.equal(events.at(-1).file, "api/export.csv");
@@ -295,6 +311,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     await page.locator("#credit-tab").click();
     await page.getByText("六月充值 <test>").waitFor();
     assert.deepEqual(events.at(-1).args, { kind: "credit" });
+    assert.equal(await page.locator("#trend > *").count(), 0);
     assert.equal(await page.locator("#totals").textContent(), "充值合计¥300.00");
     assert.equal(await fits(), true);
     for (const request of events) {
@@ -302,6 +319,80 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
       assert.equal(request.headers.cookie, undefined);
       assert.equal(request.args.orgID, undefined);
     }
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: organization trends follow applied key and dates and clear on sign-out`, async t => {
+    const { page, login, errors, events, state } = await fixture(t, engine, 1100);
+    await login();
+    await page.locator("#charge-tab").click();
+    const chart = page.locator("#trend .bt-chart"), readout = chart.locator(".bt-readout");
+    await readout.filter({ hasText: "¥0.000101" }).waitFor();
+    await page.locator("#pick").click();
+    await page.locator("#options").getByText(/研发测试/).click();
+    await page.locator("#from").fill("2026-07-31");
+    await page.locator("#to").fill("2026-08-04");
+    assert.equal(events.length, 2);
+    assert.match(await readout.textContent(), /¥0\.000101/);
+    const perCall = { input: 19, output: 4, calls: 1 };
+    const daily = [
+      { date: "2026-07-31", spent: "0.5", ...perCall },
+      { date: "2026-08-01", spent: "1.25", ...perCall },
+      { date: "2026-08-03", spent: "2.5", ...perCall },
+    ];
+    state.charges = {
+      more: false, daily,
+      monthly: [{ date: "2026-07", spent: "0.5", ...perCall }, { date: "2026-08", spent: "3.75", calls: 2, input: 38, output: 8 }],
+      totals: { credited: "0", spent: "4.25", input: 57, output: 12, calls: 3 },
+      entries: daily.map(({ date, spent }, i) => ({
+        id: "tx_" + i, kind: "charge", orgID: "org-a", keyID: "key-b", model: "relay/m",
+        at: date + "T12:00:00+08:00", amount: spent, input: 19, output: 4,
+      })).reverse(),
+    };
+    await page.locator("#apply").click();
+    await readout.filter({ hasText: "¥2.50" }).waitFor();
+    assert.deepEqual(events.at(-1).args, { kind: "charge", keyID: "key-b", from: "2026-07-31", to: "2026-08-04" });
+    assert.match(await readout.textContent(), /2026-08-03/);
+    const plot = chart.getByRole("slider");
+    await plot.hover({ position: { x: 2, y: 30 } });
+    assert.match(await readout.textContent(), /2026-07-31.*¥0\.50/);
+    await chart.getByRole("button", { name: "下一期" }).click();
+    assert.match(await readout.textContent(), /2026-08-01.*¥1\.25/);
+    // The chart covers the entire applied range, even dates with no rows.
+    await chart.getByRole("slider").press("End");
+    assert.match(await readout.textContent(), /2026-08-04.*¥0\.00/);
+    await chart.getByRole("slider").press("ArrowLeft");
+    await chart.getByRole("slider").press("ArrowLeft");
+    assert.match(await readout.textContent(), /2026-08-02.*¥0\.00/);
+    await chart.locator('button[data-period="month"]').click();
+    await readout.filter({ hasText: "¥3.75" }).waitFor();
+    await chart.locator('button[data-metric="tokens"]').click();
+    assert.match(await readout.textContent(), /46/);
+    assert.equal(events.length, 3);
+    await page.locator("#keys-tab").click();
+    assert.equal(await page.locator("#trend > *").count(), 0);
+    await page.locator("#charge-tab").click();
+    await readout.filter({ hasText: "¥3.75" }).waitFor();
+    assert.equal(await chart.locator('[data-metric="tokens"]').getAttribute("aria-pressed"), "true");
+    await page.locator("#logout").click();
+    await page.locator("#enter").waitFor();
+    assert.doesNotMatch(await page.content(), /¥3\.75|tx_2|bt-chart/);
+    state.currency = "USD";
+    await login();
+    await page.locator("#charge-tab").click();
+    await readout.filter({ hasText: "$2.50" }).waitFor();
+    assert.equal(await chart.locator('[data-metric="spent"]').getAttribute("aria-pressed"), "true");
+    // An older gateway can still serve the table and CSV without series.
+    delete state.charges.daily;
+    delete state.charges.monthly;
+    await page.locator("#clear-filters").click();
+    await page.locator("#entries").getByText("tx_2").waitFor();
+    assert.equal(await chart.count(), 0);
+    assert.ok(await page.locator("#export").isEnabled());
+    state.charges = { more: false, daily: [], monthly: [], entries: [], totals: { spent: "0", calls: 0, input: 0, output: 0 } };
+    await page.locator("#apply").click();
+    await chart.locator(".bt-empty").waitFor();
+    assert.equal(await readout.count(), 0);
     assert.deepEqual(errors, []);
   });
 
@@ -322,6 +413,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["webkit", "c
     await (await done).finished();
     await page.locator("#export").focus();
     assert.equal(await page.locator("#totals").textContent(), "充值合计¥300.00");
+    assert.equal(await page.locator("#trend > *").count(), 0);
     state.currency = "USD";
     await page.locator("#charge-tab").click();
     await page.getByText("账单信息不一致，请重新登录。").waitFor();
