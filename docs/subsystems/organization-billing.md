@@ -52,7 +52,10 @@ on demand from [client.js](../../internal/gui/assets/plugins/gateway/client.js).
 The desktop handler and authenticated web page register
 [`billingRoutes`](../../internal/gui/org_billing.go). The gateway management
 API and customer endpoints do not expose these handlers. Never distribute
-the web sign-in link or use the admin port as a public dashboard.
+the private web sign-in link or expose the admin port directly. The
+[HTTPS administrator login](gui-shell.md#responsibilities-and-sources-of-truth)
+in the Compose deployment grants platform access with a separate password
+and expiring sessions. Organization tokens cannot start these sessions.
 
 | HTTP route | Contract |
 | --- | --- |

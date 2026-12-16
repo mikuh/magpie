@@ -46,6 +46,19 @@ done
 
 previous=$(readlink -f "$root/current" 2>/dev/null || true)
 [[ -d $previous ]] || previous=
+# Stable across updates, including the first upgrade from a private-only web UI.
+admin_secret=$root/secrets/admin-password
+if [[ ! -e $admin_secret ]]; then
+  if [[ -n $previous ]] && grep -q 'MAGPIE_ADMIN_PASSWORD_FILE:' "$previous/compose.yaml"; then
+    echo 'The administrator password is missing. Restore it before updating.' >&2
+    exit 1
+  fi
+  openssl rand -hex 16 > "$admin_secret.new"
+  chown 65532:65532 "$admin_secret.new"
+  chmod 0400 "$admin_secret.new"
+  mv "$admin_secret.new" "$admin_secret"
+fi
+grep -qxE '[0-9a-f]{32}' "$admin_secret" || { echo 'Invalid administrator password file.' >&2; exit 1; }
 release=$root/releases/$revision
 if [[ -n $previous ]]; then
   docker volume inspect magpie-billing_database >/dev/null
@@ -104,6 +117,11 @@ verify() {
   [[ $(probe /v1/models) == 401 ]] || return 1
   [[ $(probe /api/billing) == 404 ]] || return 1
   [[ $(probe /v1/magpie/admin/) == 404 ]] || return 1
+  if grep -q 'MAGPIE_ADMIN_PASSWORD_FILE:' "$1/compose.yaml"; then
+    [[ $(probe /admin/) == 200 ]] || return 1
+    [[ $(probe /admin/api/billing) == 404 ]] || return 1
+    [[ $(probe /admin/api/state) == 404 ]] || return 1
+  fi
 }
 rollback() {
   local status=$?
@@ -114,7 +132,7 @@ rollback() {
   compose "$release" stop edge
   if [[ -n $previous && $previous != "$release" ]]; then
     echo 'Restoring the previous application and edge, keeping all ledger writes.' >&2
-    if activate "$previous" && verify; then
+    if activate "$previous" && verify "$previous"; then
       echo 'The previous version passed verification.' >&2
     else
       compose "$previous" stop edge
@@ -134,7 +152,7 @@ if [[ $previous != "$release" ]]; then
   compose "$release" stop edge
 fi
 activate "$release"
-verify
+verify "$release"
 ln -sfn "$release" "$root/.next"
 mv -Tf "$root/.next" "$root/current"
 trap - EXIT HUP INT TERM

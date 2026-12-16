@@ -93,6 +93,10 @@ const webRunKey = "MAGPIE_WEB_RUNKEY"
 // without it, signed in to the box (webBoxSignIn).
 func StartWeb(addr, version string) (*Web, error) {
 	Version = version
+	admin, err := newPublicAdmin()
+	if err != nil {
+		return nil, err
+	}
 	key, fixed, err := webKey()
 	if err != nil {
 		return nil, err
@@ -142,8 +146,10 @@ func StartWeb(addr, version string) (*Web, error) {
 	if box != nil {
 		w.BoxLink = gateway.LazyCatURL() + "/"
 	}
+	page := Handler(webHost{quit}, startBackend())
+	private := webServed(port, key, where, box, page)
 	w.srv = &http.Server{
-		Handler:           webServed(port, key, where, box, Handler(webHost{quit}, startBackend())),
+		Handler:           admin.wrap(private, page),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	go w.srv.Serve(ln)

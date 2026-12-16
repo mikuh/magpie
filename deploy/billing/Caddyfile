@@ -13,9 +13,32 @@
 (gateway) {
 	reverse_proxy app:3425 {
 		header_up -Cookie
+		header_up -X-Admin-Proxy
 		header_up -Forwarded
 		header_up -X-Magpie-*
 		header_down -Set-Cookie
+	}
+}
+
+(admin) {
+	# Preserve only the UI's cache validator from X-* before Caddy
+	# generates forwarding headers from this connection.
+	vars tag {http.request.header.X-Magpie-Had}
+	request_header -X-*
+	request_body {
+		max_size 16MB
+	}
+	reverse_proxy app:3430 {
+		header_up -Authorization
+		header_up -Proxy-*
+		header_up -Forwarded
+		header_up -Cf-*
+		header_up -True-Client-IP
+		header_up -Tailscale-*
+		header_up -Remote-User
+		header_up X-Admin-Proxy 1
+		header_up X-Magpie-Had {vars.tag}
+		header_down Referrer-Policy same-origin
 	}
 }
 
@@ -23,15 +46,52 @@
 	header {
 		Strict-Transport-Security "max-age=2592000"
 		X-Content-Type-Options nosniff
-		Referrer-Policy no-referrer
+		?Referrer-Policy no-referrer
 		-Server
+	}
+
+	# Check the original request target before Caddy normalizes the path.
+	# Encoded separators in the query string remain valid.
+	@ambiguous expression `{http.request.orig_uri}.matches(r'(?i)^[^?]*(//|\\|/[.][.]?(/|[?]|$)|%2e|%2f|%5c|%25)')`
+	handle @ambiguous {
+		respond 404
+	}
+
+	@adminHome {
+		method GET HEAD
+		expression `{http.request.orig_uri}.matches('^/admin([?]|$)')`
+	}
+	handle @adminHome {
+		redir * /admin/ 308
+	}
+
+	@admin {
+		method GET HEAD POST
+		expression `{http.request.orig_uri}.startsWith('/admin/')`
+	}
+	handle @admin {
+		import admin
+	}
+
+	# The web client uses absolute /api/ URLs. Only route browsers with
+	# a session cookie. The app authenticates the session on every request.
+	@adminAPI {
+		method GET HEAD POST
+		expression `{http.request.orig_uri}.startsWith('/api/')`
+		header_regexp Cookie `(^|;[ \t]*)__Host-magpie-admin=[^; \t]+`
+	}
+	handle @adminAPI {
+		rewrite * /admin{uri}
+		import admin
 	}
 
 	@home {
 		method GET HEAD
 		path / /organization
 	}
-	redir @home /organization/ 302
+	handle @home {
+		redir * /organization/ 302
+	}
 
 	@read {
 		method GET HEAD

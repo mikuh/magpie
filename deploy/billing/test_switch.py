@@ -17,6 +17,8 @@ release=$root/new
 previous=$root/old
 domain=example.test
 mkdir old new
+touch old/compose.yaml
+echo 'MAGPIE_ADMIN_PASSWORD_FILE: /run/secrets/admin-password' > new/compose.yaml
 if [[ $scenario == fresh ]]; then previous=; else ln -s "$previous" "$root/current"; fi
 
 compose() {
@@ -35,9 +37,11 @@ curl() {
     if [[ $scenario == app && $(cat which) == new ]]; then return 22; fi
     echo '{"backend":"postgres"}' ;;
   */organization/) echo 200 ;;
+  https://example.test/admin/)
+    if [[ $scenario == admin || $(cat which) == old ]]; then echo 404; else echo 200; fi ;;
   */api/overview|*/v1/models) echo 401 ;;
   *)
-    if [[ $scenario == broken || ( $scenario != ok && $scenario != promote && $(cat which) == new ) ]]; then
+    if [[ $scenario == broken || ( $scenario != ok && $scenario != promote && $scenario != admin && $(cat which) == new ) ]]; then
       echo 200
     else
       echo 404
@@ -56,7 +60,7 @@ class Switch(unittest.TestCase):
     def test_recovery(self):
         script = Path(__file__).with_name("install.sh").read_text()
         activation = script[script.index("activate() {"):]
-        for scenario in ("ok", "fresh", "app", "https", "promote", "signal", "broken"):
+        for scenario in ("ok", "fresh", "app", "https", "admin", "promote", "signal", "broken"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 run = subprocess.run(
                     ["bash", "-c", FIXTURE + activation],

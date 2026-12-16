@@ -8,14 +8,39 @@
 
 ```bash
 ./deploy/billing/update.sh my-server api.example.com
-./deploy/billing/admin.sh my-server
 ```
 
 脚本只上传当前 Git 提交的归档，在服务器构建无桌面版镜像。生产目录为 `/opt/magpie-billing`，域名和凭证只在首次安装时写入主机。应用以普通用户运行，配置位于 `config/`。数据库和证书持久化在独立的 Docker 卷里。数据库使用专用内部网络。只给网关挂载低权限账本角色的连接文件，超级用户口令仅供数据库使用。不要把 `secrets/`、配置、备份、启动输出和任何登录链接提交到版本库。插件能以服务账户读取配置和连接文件，务必限制受信任代码。
 
-第二条命令使用独立的 SSH 连接在本机建立隧道并在当前终端显示平台登录链接。仅在私密终端使用，按 Ctrl-C 关闭。后台端口只绑定宿主机 `127.0.0.1:3430`，容器重启后重新获取链接。按[组织计费指南](../../docs/organization-billing.zh-CN.md)设置上游、模型价格、组织和充值。此镜像面向 API 上游，不含个人订阅的 CLI 和插件运行环境。新部署启用独立的人民币 PostgreSQL 账本，未导入任何本地服务数据。
+### 平台登录
 
-公网入口为 `https://api.example.com/organization/` 和 `/v1` 下的 models、chat/completions、responses、messages。其余后台和管理接口不对外开放。Caddy 通过 Let's Encrypt 申请证书并在到期前[自动续订](https://caddyserver.com/docs/automatic-https)，请保持域名、端口、时间同步和 `/data` 卷可用。运维时检查证书剩余天数、Caddy 续订错误、磁盘和备份。按业务负载设置外层限流。
+打开 `https://api.example.com/admin/`。首次部署或首次从仅允许 SSH 的版本升级时，脚本在服务器的 `/opt/magpie-billing/secrets/admin-password` 生成随机平台密码。它可管理整个平台，包括上游配置和所有客户账本。仅在私密终端读取一次，保存到密码管理器，不要加在网址里。
+
+```bash
+ssh my-server 'cat /opt/magpie-billing/secrets/admin-password'
+```
+
+平台会话最长 12 小时，应用重启后需要重新登录。可从「设置 → 通用 → 账号」退出。同一来源连续输错五次后需等待，失败记录从首次出错起保留五分钟。组织令牌和模型密钥不能登录平台。保留 Caddy 对上游请求头的覆盖和组织、模型路由的 Cookie 过滤。此域名下只托管本项目。
+
+后台端口仍只绑定宿主机 `127.0.0.1:3430`。紧急维护可在私密终端用 `./deploy/billing/admin.sh my-server` 建立独立 SSH 隧道，打开输出的私密链接，按 Ctrl-C 关闭。容器重启后该链接失效。
+
+更换平台密码时，在服务器上以 root 执行以下命令。应用将短暂重启，现有平台会话失效。随后重新读取密码并更新密码管理器。
+
+```bash
+set -eu
+umask 077
+cd -P /opt/magpie-billing/current
+file=/opt/magpie-billing/secrets/admin-password
+openssl rand -hex 16 > "$file.new"
+chown 65532:65532 "$file.new"
+chmod 0400 "$file.new"
+mv "$file.new" "$file"
+docker compose --env-file compose.env up -d --no-deps --force-recreate --wait app
+```
+
+按[组织计费指南](../../docs/organization-billing.zh-CN.md)设置上游、模型价格、组织和充值。此镜像面向 API 上游，不含个人订阅的 CLI 和插件运行环境。新部署启用独立的人民币 PostgreSQL 账本，未导入任何本地服务数据。
+
+客户入口为 `https://api.example.com/organization/` 和 `/v1` 下的 models、chat/completions、responses、messages。未登录访问平台数据接口会返回 404。Caddy 通过 Let's Encrypt 申请证书并在到期前[自动续订](https://caddyserver.com/docs/automatic-https)，请保持域名、端口、时间同步和 `/data` 卷可用。运维时检查证书剩余天数、Caddy 续订错误、磁盘和备份。按业务负载设置外层限流。
 
 ## 更新和恢复
 

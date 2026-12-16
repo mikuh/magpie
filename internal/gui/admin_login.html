@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>平台管理员登录 · magpie</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f4f7fc;
+      --card: #fff;
+      --ink: #162443;
+      --muted: #596b89;
+      --line: #dce4f1;
+      --accent: #285be2;
+      --error: #bb2834;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100svh;
+      padding: 32px 18px;
+      display: grid;
+      place-items: center;
+      color: var(--ink);
+      background: radial-gradient(ellipse at 50% 10%, #668fff1a, transparent 64%), var(--page);
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main {
+      width: min(432px, 100%);
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: var(--card);
+      box-shadow: 0 18px 64px #193c850d, 0 2px 5px #193c8505;
+      overflow: hidden;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 0 clamp(24px, 6vw, 40px);
+      height: 98px;
+      color: #fff;
+      background: linear-gradient(112deg, #173a9d, #386ff0);
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -.9px;
+      position: relative;
+    }
+    .lines { position: absolute; top: 0; right: 0; height: 100%; width: 48%; }
+    form { padding: 32px clamp(24px, 6vw, 40px) 40px; }
+    h1 { font-size: 25px; line-height: 1.4; margin: 0; }
+    label { display: block; margin: 28px 0 8px; font-size: 14px; font-weight: 500; }
+    input, button {
+      display: block;
+      min-width: 0;
+      width: 100%;
+      min-height: 46px;
+      border-radius: 9px;
+      font: inherit;
+      font-size: 16px;
+    }
+    input[hidden] { display: none; }
+    input {
+      border: 1px solid var(--line);
+      padding: 10px 14px;
+      color: inherit;
+      background: var(--card);
+    }
+    input::placeholder { font-size: 14px; color: var(--muted); }
+    input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px #527df01f; }
+    #error { color: var(--error); margin: 9px 0 0; font-size: 14px; }
+    #error:empty { display: none; }
+    button {
+      border: 0;
+      padding: 10px 14px;
+      margin-top: 24px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { filter: brightness(.93); }
+    button:focus-visible { outline: 3px solid #809eff; outline-offset: 3px; }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --page: #101929;
+        --card: #182335;
+        --ink: #eff4ff;
+        --line: #354663;
+        --muted: #adbcd3;
+        --accent: #3264de;
+        --error: #ff9698;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">
+      <svg viewBox="0 0 36 36" width="35" height="35" aria-hidden="true">
+        <path fill="currentColor" d="M2 33 12 17C16 10 19 3 26 3c3 0 5 2 6 5l4 2-5 1C30 19 24 24 15 24Z"/>
+        <path fill="#a4c8ff" d="M2 33 12 17l8-2-4 9Z"/>
+        <path fill="#1c41ae" d="M9 20c3-7 8-10 15-9-3 5-7 8-15 9"/>
+        <circle fill="#1c41ae" cx="27" cy="8" r="1.4"/>
+      </svg>
+      magpie
+      <svg class="lines" viewBox="0 0 200 98" preserveAspectRatio="none" aria-hidden="true" fill="none">
+        <g stroke="#b7d5ff" stroke-opacity=".45">
+          <path d="M0 116 78 38h52l49-49"/>
+          <path d="M28 116 87 57h52l70-70"/>
+          <path d="M56 116 96 76h52l61-61"/>
+          <path d="M84 116 105 95h52l52-52"/>
+        </g>
+        <g fill="#c3deff">
+          <circle cx="78" cy="38" r="3"/>
+          <circle cx="139" cy="57" r="3"/>
+          <circle cx="96" cy="76" r="3"/>
+        </g>
+      </svg>
+    </div>
+    <form action="/admin/login" method="post">
+      <h1>平台管理员登录</h1>
+      <input type="text" name="username" value="admin" autocomplete="username" readonly hidden>
+      <label for="password">管理员密码</label>
+      <input type="password" id="password" name="password" autocomplete="current-password"
+             placeholder="请输入密码" aria-describedby="error" required autofocus>
+      <p role="alert" id="error">{{if .}}密码不正确，请重试。{{end}}</p>
+      <button type="submit">登录管理后台</button>
+    </form>
+  </main>
+</body>
+</html>

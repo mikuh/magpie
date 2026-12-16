@@ -860,6 +860,8 @@ function renderWebPage(asked) {
   head.hidden = box.hidden = web;
   // in a browser on the page, its passkeys stand in its place (passkeys.js)
   if (web) {
+    // The public admin session is separate from the private web link's passkeys.
+    if (location.pathname === "/admin/") return;
     if (!asked) window.renderPasskeys ? renderPasskeys() : import(new URL("passkeys.js", document.baseURI).href).then(() => renderPasskeys(), () => {});
     return;
   }

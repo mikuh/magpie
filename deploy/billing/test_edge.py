@@ -44,26 +44,40 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header("X-Magpie-Billing-ID", "tx_fixture")
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(b"gateway")
+            self.wfile.write(self.server.label)
 
     do_GET = do_HEAD = do_POST = do_DELETE = do_OPTIONS = answer
 
 
-def local_config(port, upstream):
+def local_config(port, upstream, admin):
     # Keep the deployed handlers intact. Both listeners and certificate
     # issuance must stay local, even on a machine with Caddy already running.
     source = Path(__file__).with_name("Caddyfile").read_text()
     issuer = next((line for line in source.splitlines() if line.strip().startswith("acme_ca ")), "")
-    if not issuer or source.count("{$DOMAIN} {") != 1 or source.count("app:3425") != 1:
+    targets = ("{$DOMAIN} {", "app:3425", "app:3430")
+    if not issuer or any(source.count(item) != 1 for item in targets):
         raise ValueError("check the Caddyfile site and upstream before running locally")
     source = source.replace(issuer, (
         "\tadmin off\n\tauto_https disable_redirects\n\tlocal_certs\n\tskip_install_trust"
     ))
     source = source.replace("app:3425", f"127.0.0.1:{upstream}")
+    source = source.replace("app:3430", f"127.0.0.1:{admin}")
     return source.replace("{$DOMAIN} {", f"https://127.0.0.1:{port} {{\n\tbind 127.0.0.1")
 
 
 class Edge(unittest.TestCase):
+    @classmethod
+    def start_backend(cls, label):
+        backend = HTTPServer(("127.0.0.1", 0), Gateway)
+        cls.addClassCleanup(backend.server_close)
+        backend.label = label
+        backend.requests = cls.requests
+        worker = threading.Thread(target=backend.serve_forever, args=(0.05,))
+        worker.start()
+        cls.addClassCleanup(worker.join)
+        cls.addClassCleanup(backend.shutdown)
+        return backend.server_port
+
     @classmethod
     def setUpClass(cls):
         binary = shutil.which(os.environ.get("CADDY", "caddy"))
@@ -72,17 +86,13 @@ class Edge(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         home = Path(tmp.name)
-        gateway = HTTPServer(("127.0.0.1", 0), Gateway)
-        cls.addClassCleanup(gateway.server_close)
-        gateway.requests = cls.requests = Queue()
-        worker = threading.Thread(target=gateway.serve_forever, args=(0.05,))
-        worker.start()
-        cls.addClassCleanup(worker.join)
-        cls.addClassCleanup(gateway.shutdown)
+        cls.requests = Queue()
+        upstream = cls.start_backend(b"gateway")
+        admin = cls.start_backend(b"admin")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             cls.port = sock.getsockname()[1]
-        (home / "Caddyfile").write_text(local_config(cls.port, gateway.server_port))
+        (home / "Caddyfile").write_text(local_config(cls.port, upstream, admin))
         env = dict.fromkeys(("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"), tmp.name)
         cls.log = home / "log"
         with cls.log.open("wb") as log:
@@ -122,7 +132,8 @@ class Edge(unittest.TestCase):
                     if path == "/v1/messages":
                         auth = {"X-Api-Key": "fixture"}
                     status, headers, data = self.request(method, path, body, {
-                        **auth, "Cookie": "example=browser", "Forwarded": "proto=http",
+                        **auth, "Cookie": "__Host-magpie-admin=example",
+                        "Forwarded": "proto=http", "X-Admin-Proxy": "1",
                         "X-Magpie-Session": "fixture", "X-Magpie-Page-Port": "1",
                         "X-Forwarded-For": "192.0.2.1", "Content-Type": "application/json",
                     })
@@ -132,7 +143,7 @@ class Edge(unittest.TestCase):
                     self.assertEqual((verb, uri, content), (method, path, body))
                     for key, value in auth.items():
                         self.assertEqual(upstream.get(key), value)
-                    for name in ("Cookie", "Forwarded", "X-Magpie-Session", "X-Magpie-Page-Port"):
+                    for name in ("Cookie", "Forwarded", "X-Admin-Proxy", "X-Magpie-Session", "X-Magpie-Page-Port"):
                         self.assertNotIn(name, upstream)
                     self.assertEqual(upstream.get("X-Forwarded-For"), "127.0.0.1")
                     self.assertEqual(upstream.get("X-Forwarded-Proto"), "https")
@@ -142,6 +153,81 @@ class Edge(unittest.TestCase):
                     self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
                     self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
                     self.assertRegex(headers.get("Strict-Transport-Security", ""), r"max-age=[1-9]")
+
+    def test_admin(self):
+        host = f"127.0.0.1:{self.port}"
+        cookies = "theme=dark; __Host-magpie-admin=example; lang=zh"
+        forged = {
+            "Authorization": "Bearer browser", "Proxy-Authorization": "Bearer browser",
+            "Forwarded": "proto=http", "X-Real-IP": "192.0.2.1",
+            "CF-Connecting-IP": "192.0.2.1", "True-Client-IP": "192.0.2.1",
+            "Tailscale-User-Login": "browser", "X-Authenticated-User": "browser",
+            "X-Magpie-Page-Port": "1", "X-HC-User-Role": "ADMIN",
+            "X-Api-Key": "browser", "X-Goog-Api-Key": "browser",
+        }
+        headers = {
+            **forged, "Origin": "https://" + host, "Sec-Fetch-Site": "same-origin",
+            "X-Admin-Proxy": "0", "X-Forwarded-For": "192.0.2.1, 192.0.2.2",
+            "X-Forwarded-Proto": "http", "X-Forwarded-Host": "bad.invalid",
+            "X-Magpie-Had": "known-tag", "Content-Type": "application/json",
+        }
+        for method, path in (
+            ("GET", "/admin/"), ("HEAD", "/admin/app.js?v=123"),
+            ("POST", "/admin/login"), ("GET", "/admin/api/state"),
+            ("GET", "/api/settings?filter=a%2Fb&n=2"),
+            ("HEAD", "/api/state"), ("POST", "/api/billing/org"),
+        ):
+            with self.subTest(method=method, path=path):
+                h = headers.copy()
+                if path.startswith("/api/") or path.startswith("/admin/api/"):
+                    h["Cookie"] = cookies
+                body = b'{"name":"example"}' if method == "POST" else b""
+                if path == "/admin/login":
+                    h["Content-Type"] = "application/x-www-form-urlencoded"
+                    body = b"password=example"
+                status, response, data = self.request(method, path, body, h)
+                self.assertEqual(status, 200)
+                self.assertEqual(response.get("Set-Cookie"), "example=backend")
+                self.assertEqual(response.get("Referrer-Policy"), "same-origin")
+                self.assertEqual(data, b"" if method == "HEAD" else b"admin")
+                verb, uri, upstream, content = self.requests.get_nowait()
+                target = "/admin" + path if path.startswith("/api/") else path
+                self.assertEqual((verb, uri, content), (method, target, body))
+                for name in forged:
+                    self.assertNotIn(name, upstream)
+                for name in ("Origin", "Cookie", "Sec-Fetch-Site", "X-Magpie-Had", "Content-Type"):
+                    self.assertEqual(upstream.get(name), h.get(name))
+                self.assertEqual(upstream.get("Host"), host)
+                self.assertEqual(upstream.get_all("X-Admin-Proxy"), ["1"])
+                self.assertEqual(upstream.get_all("X-Forwarded-For"), ["127.0.0.1"])
+                self.assertEqual(upstream.get_all("X-Forwarded-Proto"), ["https"])
+                self.assertEqual(upstream.get_all("X-Forwarded-Host"), [host])
+
+    def test_admin_boundaries(self):
+        for cookie in (
+            "", "magpie_web_3430=example", "__Host-magpie-admin=",
+            "lang=__Host-magpie-admin=example", "x__Host-magpie-admin=example",
+            "__Host-magpie-admin-extra=example", "__host-magpie-admin=example",
+        ):
+            for method in ("GET", "HEAD", "POST"):
+                with self.subTest(cookie=cookie, method=method):
+                    status, _, _ = self.request(method, "/api/state", headers={"Cookie": cookie})
+                    self.assertEqual(status, 404)
+        session = {"Cookie": "__Host-magpie-admin=example"}
+        for path in (
+            "/api", "/app.js", "/_magpie/sign-in", "/admin-extra/", "/ADMIN/",
+            "/admin/../api/state", "/admin/./login", "/admin//api/state",
+            "/api/../admin/login", "/api/%2e%2e/admin/", "/admin%2Fapi/state",
+            "/private/../admin/", "/admin/%5capi/state", "/%61dmin/api/state",
+            "/admin/../", "/api/%252e%252e/settings", "/admin/%2Fapi/billing",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("GET", path, headers=session)[0], 404)
+        for method in ("DELETE", "OPTIONS", "PUT", "PATCH"):
+            for path in ("/admin/", "/admin/login", "/api/billing"):
+                self.assertEqual(self.request(method, path, headers=session)[0], 404)
+        self.assertEqual(self.request("POST", "/admin")[0], 404)
+        self.assertTrue(self.requests.empty())
 
     def test_proxy_error_log(self):
         # Disconnect before sending response headers so Caddy generates a
@@ -171,12 +257,15 @@ class Edge(unittest.TestCase):
     def test_oversized_request(self):
         # Expect lets the edge reject the declared length before any upload.
         headers = {"Content-Length": str(17 * 1024 * 1024), "Expect": "100-continue"}
-        status, _, _ = self.request("POST", "/v1/messages", headers=headers)
-        self.assertEqual(status, 413)
+        headers["Cookie"] = "__Host-magpie-admin=example"
+        for path in ("/v1/messages", "/admin/login", "/api/billing/org"):
+            self.assertEqual(self.request("POST", path, headers=headers)[0], 413)
         self.assertTrue(self.requests.empty())
 
     def test_redirects(self):
         for method in ("GET", "HEAD"):
+            status, headers, _ = self.request(method, "/admin")
+            self.assertEqual((status, headers.get("Location")), (308, "/admin/"))
             for path in ("/", "/organization"):
                 status, headers, _ = self.request(method, path)
                 self.assertEqual((status, headers.get("Location")), (302, "/organization/"))

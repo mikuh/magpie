@@ -4,6 +4,7 @@
 // drawn in a browser, so it weighs nothing on the core.
 
 window.renderGatewayMode = function renderGatewayMode(s) {
+  $("#adminLogout").hidden = location.pathname !== "/admin/";
   $("#gatewayModeSegs").replaceChildren(segs([["auto", t("Automatic")], ["off", t("Off")], ["on", t("On")]], s.gatewayMode || "auto", (v) =>
     writingPrefs(api("settings/gateway-mode", { mode: v === "auto" ? "" : v })).then((ns) => {
       prefs = ns;
