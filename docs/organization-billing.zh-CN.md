@@ -103,6 +103,8 @@ curl -i http://127.0.0.1:3425/v1/chat/completions \
 
 ## 配置 PostgreSQL
 
+新服务器可直接使用 [Docker Compose 部署和更新脚本](../deploy/billing/README.zh-CN.md)，内含独立 PostgreSQL 和 HTTPS 入口。以下说明也适用于手动配置已有数据库。
+
 多台网关共用余额、需要数据库主备切换或写入排队已影响响应时，建议使用 PostgreSQL。各实例连接同一可写数据库。不同组织可以并行更新，同一组织通过数据库行锁协调余额竞争。该设置只切换计费账本，供应商、路由和网关设置仍需分别配置。
 
 1. 先创建专用数据库和普通登录角色。初次连接时程序会创建 `magpie_billing` 模式及表，角色需有目标数据库的 [`CREATE` 权限](https://www.postgresql.org/docs/current/sql-createschema.html)。不要预建空模式。生产环境通过网络连接时，使用 [`sslmode=verify-full`](https://www.postgresql.org/docs/current/libpq-ssl.html) 校验证书和主机名。

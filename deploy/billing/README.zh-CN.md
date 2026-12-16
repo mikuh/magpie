@@ -1,0 +1,38 @@
+# 用 Docker Compose 部署组织计费
+
+适用于独占 80 和 443 端口的 Linux 主机。DNS 应指向主机，云防火墙须允许这两个 TCP 端口。保留受限的 SSH 管理入口。服务器需要 Docker Engine、Compose v2（支持 `--wait` 和 `pull --policy missing`）、BuildKit、Bash、curl、OpenSSL、flock 和 ss。在 Ubuntu 24.04 上可安装 `docker.io docker-buildx docker-compose-v2`。
+
+## 首次安装
+
+在本地确认 SSH 主机指纹，使用有 root 权限的 SSH 别名。请用实际别名和域名替换下面的示例。可用 `MAGPIE_SSH_CONFIG` 指定单独的 SSH 配置文件。
+
+```bash
+./deploy/billing/update.sh my-server api.example.com
+./deploy/billing/admin.sh my-server
+```
+
+脚本只上传当前 Git 提交的归档，在服务器构建无桌面版镜像。生产目录为 `/opt/magpie-billing`，域名和凭证只在首次安装时写入主机。应用以普通用户运行，配置位于 `config/`。数据库和证书持久化在独立的 Docker 卷里。数据库使用专用内部网络。只给网关挂载低权限账本角色的连接文件，超级用户口令仅供数据库使用。不要把 `secrets/`、配置、备份、启动输出和任何登录链接提交到版本库。插件能以服务账户读取配置和连接文件，务必限制受信任代码。
+
+第二条命令在本机建立 SSH 隧道并在当前终端显示平台登录链接。仅在私密终端使用，按 Ctrl-C 关闭。后台端口只绑定宿主机 `127.0.0.1:3430`，容器重启后重新获取链接。按[组织计费指南](../../docs/organization-billing.zh-CN.md)设置上游、模型价格、组织和充值。此镜像面向 API 上游，不含个人订阅的 CLI 和插件运行环境。新部署启用独立的人民币 PostgreSQL 账本，未导入任何本地服务数据。
+
+公网入口为 `https://api.example.com/organization/` 和 `/v1` 下的 models、chat/completions、responses、messages。其余后台和管理接口不对外开放。Caddy 通过 Let's Encrypt 申请证书并在到期前[自动续订](https://caddyserver.com/docs/automatic-https)，请保持域名、端口、时间同步和 `/data` 卷可用。运维时检查证书剩余天数、Caddy 续订错误、磁盘和备份。按业务负载设置外层限流。
+
+## 更新和恢复
+
+在本地切到待部署的提交，确认变更已检查，执行以下命令。更新沿用原域名。
+
+```bash
+./deploy/billing/update.sh my-server
+```
+
+新提交会触发数据库逻辑备份和配置归档，位置为 `backups/<UTC 时间>/`。另行加密保存异机副本，包括首次生成的凭证和证书。清理旧备份前先验证可以恢复。单机更新会短暂中断连接，建议低峰操作。脚本验证平台后台确实读取 PostgreSQL，再经 HTTPS 检查组织门户、未鉴权请求和平台路径隔离。验证失败时尝试恢复上一版本的应用和代理，保留数据库后续写入。破坏性数据库变更须单独安排迁移和恢复演练。需要手工回退时，从此前部署过的兼容提交重新执行更新脚本。
+
+在服务器查看运行状态。不要执行会删除数据库和证书卷的 `down -v`。
+
+```bash
+cd /opt/magpie-billing/current
+docker compose --env-file compose.env ps
+docker compose --env-file compose.env logs --tail 30 edge
+```
+
+开发时可运行 `python3 -B deploy/billing/test_edge.py -v`，用本机 Caddy 测试临时 HTTPS 站点。可通过 `CADDY` 指定可执行文件。

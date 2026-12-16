@@ -1,0 +1,16 @@
+.git
+.github
+dist
+site
+build
+magpie.app
+magpie
+/*.md
+.DS_Store
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.db
+deploy
+!deploy/billing/start.sh
