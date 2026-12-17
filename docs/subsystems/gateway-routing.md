@@ -660,7 +660,10 @@ requested alias in ordinary and streamed replies across retries.
 Personal keys continue to use their own model and reply settings.
 `serveTurn` is the common routing implementation behind `serve` and
 `serveWithMiddleware`. Its final normalized usage settles the client turn.
-`accountAllowed` excludes subscription accounts throughout this route.
+[`accountAllowed`](../../internal/gateway/key_models.go) excludes subscriptions
+from this route except built-in Codex accounts on dedicated billing gateways.
+Routing group account restrictions still apply. See [subscription reservations
+and isolation](organization-billing.md#codex-subscriptions).
 
 The gateway's `lanGuard` handles `/organization/` after the network, mTLS
 and Host checks. [The portal](../../internal/gateway/organization_portal.go)

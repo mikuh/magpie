@@ -429,6 +429,7 @@ func TestOrganizationIsolation(t *testing.T) {
 }
 
 func TestOrganizationSkipsPersonalAccounts(t *testing.T) {
+	t.Setenv("MAGPIE_BILLING_ONLY", "1")
 	r := httptest.NewRequest("POST", "/v1/messages", nil)
 	r = r.WithContext(access.WithIdentity(r.Context(), access.Identity{OrganizationID: "org", KeyID: "client"}))
 	who, held := accountHolds(r)
@@ -451,6 +452,22 @@ func TestOrganizationSkipsPersonalAccounts(t *testing.T) {
 	}
 	if _, _, denied := allowedCandidates(who, []candidate{personal}, planned{}, members); !denied {
 		t.Fatal("a group containing only a personal subscription was allowed")
+	}
+	codex := candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{Agent: "codex", User: "owner"}}, model: "m"}
+	if !accountAllowed(who, codex) {
+		t.Fatal("dedicated billing gateway rejected a Codex account")
+	}
+	if accountAllowed(who.HeldToGroup("other", []string{"codex/different-seat"}), codex) {
+		t.Fatal("organization bypassed a group's account restriction")
+	}
+	fake := codex
+	fake.p.ID = "other"
+	if accountAllowed(who, fake) {
+		t.Fatal("an unrelated account was allowed by agent name alone")
+	}
+	t.Setenv("MAGPIE_BILLING_ONLY", "")
+	if accountAllowed(who, codex) || !accountAllowed(access.Identity{}, codex) {
+		t.Fatal("a personal gateway shared or disabled its own sign-in")
 	}
 }
 

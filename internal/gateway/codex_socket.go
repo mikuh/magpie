@@ -184,7 +184,9 @@ type codexSocket struct{ next http.RoundTripper }
 type translatedSocketInputKey struct{}
 
 func (t codexSocket) RoundTrip(req *http.Request) (*http.Response, error) {
-	if codexSocketOff.Load() || req.Method != http.MethodPost || req.GetBody == nil {
+	// Customer turns carry their entire history. Never continue them on a
+	// pooled socket with a previous response from the same subscription.
+	if codexSocketOff.Load() || req.Method != http.MethodPost || req.GetBody == nil || req.Context().Value(codexReservationKey{}) != nil {
 		return t.next.RoundTrip(req)
 	}
 	turn, shun := provider.SocketTurn(req)

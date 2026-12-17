@@ -4082,6 +4082,11 @@ func (s *Server) serveTurn(w http.ResponseWriter, r *http.Request, from provider
 			return
 		}
 	}
+	if charge != nil {
+		// The same opening message from two customers must not bind the
+		// second one to the first one's account or its prior turns.
+		scope += "|" + access.Caller(r.Context()).KeyID
+	}
 	// a conversation that stays strictly where it is goes on on its
 	// account past the usage cap set on it, and is refused there, not
 	// moved, while the account is held as it won't spend its credits
@@ -5459,7 +5464,9 @@ func (s *Server) serveTurn(w http.ResponseWriter, r *http.Request, from provider
 				hw.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 			}
 			noteMember(hw, r, c.p, c.model)
-			if rested.out != nil && from == provider.Responses {
+			if rested.out != nil && charge != nil {
+				writeError(hw, from, call.Status, "the upstream account has reached its usage limit")
+			} else if rested.out != nil && from == provider.Responses {
 				// a ChatGPT account used up: Codex is told as the backend
 				// told it, usage_limit_reached with its plan, reset and
 				// windows, which it shows and doesn't retry
@@ -5639,6 +5646,14 @@ func (s *Server) serveTurn(w http.ResponseWriter, r *http.Request, from provider
 				if queued > 0 {
 					s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1].Queued = queued })
 				}
+				var budget *codexReservation
+				if charge != nil && organizationCodex(c.p) {
+					budget = &codexReservation{hold: charge.hold}
+					ctx = context.WithValue(ctx, codexReservationKey{}, budget)
+					// Keep a local funding refusal out of upstream error and
+					// retry handling, including on the last candidate.
+					hw.hold = true
+				}
 				func() {
 					// the slot is the vendor's until the reply is read to
 					// its end or the agent has gone: attempt returns then
@@ -5647,6 +5662,13 @@ func (s *Server) serveTurn(w http.ResponseWriter, r *http.Request, from provider
 					defer notePhase(ctx, "upstream")()
 					call.Status, call.Error = s.attempt(hw, r.WithContext(ctx), from, c.p, c.model, attemptBody, &call)
 				}()
+				if budget != nil && budget.err != nil {
+					stop()
+					call.Error = "unable to reserve the Codex request"
+					call.Status = orgError(w, from, budget.err)
+					turnedAway()
+					return
+				}
 			}
 			stop()
 		}
@@ -8117,6 +8139,13 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		}
 	}
 	body = p.VibeAttributed(ctx, target, body)
+	if p.Account != nil && access.Caller(ctx).OrganizationID != "" {
+		var err error
+		body, err = prepareOrganizationCodex(ctx, p, body)
+		if err != nil {
+			return nil, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
 	if err != nil {
 		return nil, err
@@ -9113,7 +9142,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		}
 		noteAnswered(r, route, prevRoute(p))
 	}
-	if res.StatusCode >= 400 && p.PassesErrors() {
+	if res.StatusCode >= 400 && p.PassesErrors() && !(organizationCaller(r) && organizationCodex(p)) {
 		// the user leaves its errors to the client (errors=pass): the
 		// vendor's error goes as it came, and nothing is asked again in
 		// another shape. Above, magpie only took back its own: a
@@ -9593,6 +9622,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		}
 		keepRetry(w.Header(), res.Header, b)
 		u.ErrType = provider.ErrorType(b)
+		if organizationCaller(r) && organizationCodex(p) {
+			return writeError(w, proto, res.StatusCode, "the upstream model declined this request"), msg, true
+		}
 		if codexOutRefusal(p, proto, res.StatusCode, b) {
 			return writeCodexOut(w, res.Header, res.StatusCode, msg, b), msg, true
 		}
@@ -11977,7 +12009,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 	}
 	defer res.Body.Close()
 	u.RequestID = requestID(res.Header)
-	if res.StatusCode >= 400 && p.PassesErrors() {
+	if res.StatusCode >= 400 && p.PassesErrors() && !(organizationCaller(r) && organizationCodex(p)) {
 		return passError(w, p, from, actual, res, u)
 	}
 	if res.StatusCode >= 400 {
@@ -11999,9 +12031,15 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		if turnedAway {
 			u.ErrType = turnedAwayErrType
 		}
+		if organizationCaller(r) && organizationCodex(p) {
+			return writeError(w, from, res.StatusCode, "the upstream model declined this request"), msg
+		}
 		return writeVendorErrorFrom(w, from, actual, p, res, msg, b), msg
 	}
-	dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p))
+	dec := decoderFor(p, actual, request.Tools)
+	if !organizationCaller(r) || !organizationCodex(p) {
+		dec = carryReasoning(dec, from, actual, sealerIn(r.Context(), p))
+	}
 	rd, sse := eventStream(res)
 	if !sse {
 		// the provider ignored stream:true; read the whole reply as one

@@ -631,9 +631,9 @@ func allowedCandidates(who access.Identity, cs []candidate, pl planned, members 
 // accounts are. A key that lists none uses every account, as keys
 // always did.
 func accountAllowed(who access.Identity, c candidate) bool {
-	// A subscription may resume a local agent session. This applies to
-	// group members, fallbacks and deferred candidates as well.
-	if who.OrganizationID != "" && c.p.Account != nil {
+	// A dedicated billing gateway can share its built-in Codex seats.
+	// Keep group and key restrictions on those seats and every fallback.
+	if who.OrganizationID != "" && c.p.Account != nil && !organizationCodex(c.p) {
 		return false
 	}
 	if len(who.Accounts) == 0 {

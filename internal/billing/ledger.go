@@ -120,13 +120,7 @@ func ReserveModel(keyID, model string, input, output int64) (string, string, err
 		if funds < held || funds-held < n {
 			return ErrFunds
 		}
-		// Recheck under the row's write lock. PostgreSQL can have
-		// multiple gateways that all observed the same initial balance.
-		if err := updateOne(tx, `UPDATE orgs SET held=held+$1 WHERE id=$2
-			AND off=false AND credited-spent>=held AND credited-spent-held>=$3`, n, orgID, n); err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return ErrFunds
-			}
+		if err := holdFunds(tx, orgID, n); err != nil {
 			return err
 		}
 		columns := "id,at,org_id,key_id,kind,amount,model,input,output,input_rate,output_rate,model_factor,org_factor"
@@ -144,6 +138,17 @@ func ReserveModel(keyID, model string, input, output int64) (string, string, err
 		return "", "", err
 	}
 	return id, product, nil
+}
+
+// Check under the row's write lock. PostgreSQL can have multiple gateways
+// reserving or extending holds against the same initial balance.
+func holdFunds(tx *sql.Tx, orgID string, amount int64) error {
+	err := updateOne(tx, `UPDATE orgs SET held=held+$1 WHERE id=$2
+		AND off=false AND credited-spent>=held AND credited-spent-held>=$3`, amount, orgID, amount)
+	if errors.Is(err, ErrNotFound) {
+		return ErrFunds
+	}
+	return err
 }
 
 // Settle charges reported usage once, even if the price or key has changed.
@@ -176,6 +181,50 @@ func ResolveUsage(id string, input, output int64, cachedTokens, reasoningTokens 
 	return finish(id, input, output, cachedTokens, reasoningTokens, true)
 }
 
+type reservation struct {
+	rates
+	orgID, keyID, kind            string
+	held, at, in, out             int64
+	cachedTokens, reasoningTokens sql.NullInt64
+	detailed                      bool
+}
+
+// Extension and settlement both lock the quoted ledger row before the
+// organization. An extension cannot reopen a released or settled hold.
+func withReservation(id string, fn func(*sql.Tx, reservation) error) error {
+	return transact(write, func(tx *sql.Tx) error {
+		_, detailed, err := priceColumns(tx)
+		if err != nil {
+			return err
+		}
+		extra := "input_rate,output_rate,NULL,NULL"
+		if detailed {
+			extra = `coalesce(cached_input_rate,input_rate),coalesce(reasoning_rate,output_rate),
+				cached_tokens,reasoning_tokens`
+		}
+		r := reservation{detailed: detailed}
+		// Imported statements can record a final amount without a quote.
+		// They never represent reservations or retryable settlements.
+		query := `SELECT org_id,key_id,kind,amount,at,input,output,input_rate,output_rate,model_factor,org_factor,` + extra + `
+			FROM ledger WHERE id=$1 AND kind<>'credit'
+			AND input_rate IS NOT NULL AND output_rate IS NOT NULL
+			AND model_factor IS NOT NULL AND org_factor IS NOT NULL`
+		if usePostgres() {
+			query += " FOR UPDATE"
+		}
+		err = tx.QueryRow(query, id).
+			Scan(&r.orgID, &r.keyID, &r.kind, &r.held, &r.at, &r.in, &r.out, &r.input, &r.output,
+				&r.modelFactor, &r.orgFactor, &r.cachedInput, &r.reasoning, &r.cachedTokens, &r.reasoningTokens)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return fn(tx, r)
+	})
+}
+
 func finish(id string, input, output int64, cachedTokens, reasoningTokens *int64, admin bool) error {
 	counts := tokenCounts{input: input, output: output}
 	if cachedTokens != nil {
@@ -191,39 +240,8 @@ func finish(id string, input, output int64, cachedTokens, reasoningTokens *int64
 	if counts == (tokenCounts{}) {
 		target = "released"
 	}
-	return transact(write, func(tx *sql.Tx) error {
-		_, detailed, err := priceColumns(tx)
-		if err != nil {
-			return err
-		}
-		extra := "input_rate,output_rate,NULL,NULL"
-		if detailed {
-			extra = `coalesce(cached_input_rate,input_rate),coalesce(reasoning_rate,output_rate),
-				cached_tokens,reasoning_tokens`
-		}
-		var r rates
-		var cached, reasoning sql.NullInt64
-		var orgID, keyID, kind string
-		var held, at, in, out int64
-		// Imported statements can record a final amount without a quote.
-		// They never represent reservations or retryable settlements.
-		query := `SELECT org_id,key_id,kind,amount,at,input,output,input_rate,output_rate,model_factor,org_factor,` + extra + `
-			FROM ledger WHERE id=$1 AND kind<>'credit'
-			AND input_rate IS NOT NULL AND output_rate IS NOT NULL
-			AND model_factor IS NOT NULL AND org_factor IS NOT NULL`
-		if usePostgres() {
-			query += " FOR UPDATE"
-		}
-		err = tx.QueryRow(query, id).
-			Scan(&orgID, &keyID, &kind, &held, &at, &in, &out, &r.input, &r.output,
-				&r.modelFactor, &r.orgFactor, &r.cachedInput, &r.reasoning, &cached, &reasoning)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if admin && kind == "hold" && time.Since(time.UnixMicro(at)) < 24*time.Hour {
+	return withReservation(id, func(tx *sql.Tx, r reservation) error {
+		if admin && r.kind == "hold" && time.Since(time.UnixMicro(r.at)) < 24*time.Hour {
 			return ErrConflict
 		}
 		// The hold freezes the rates. A price edit while the call was in
@@ -234,15 +252,17 @@ func finish(id string, input, output int64, cachedTokens, reasoningTokens *int64
 		}
 		// Charges posted before the schema upgrade only stored totals.
 		// Compare all recorded counts on a retry, including explicit zeros.
-		if kind == target && in == counts.input && out == counts.output &&
-			(!cached.Valid || cached.Int64 == counts.cachedInput) && (!reasoning.Valid || reasoning.Int64 == counts.reasoning) {
+		if r.kind == target && r.in == counts.input && r.out == counts.output &&
+			(!r.cachedTokens.Valid || r.cachedTokens.Int64 == counts.cachedInput) &&
+			(!r.reasoningTokens.Valid || r.reasoningTokens.Int64 == counts.reasoning) {
 			return nil
 		}
-		if kind != "hold" {
+		if r.kind != "hold" {
 			return ErrConflict
 		}
 		var n int64
 		if target == "charge" {
+			var err error
 			n, err = r.cost(counts)
 			if err != nil {
 				return err
@@ -250,19 +270,19 @@ func finish(id string, input, output int64, cachedTokens, reasoningTokens *int64
 		}
 		// Acquire the organization before the key, as a portal key
 		// edit does. Opposite lock orders could deadlock in PostgreSQL.
-		if err := updateOne(tx, "UPDATE orgs SET held=held-$1, spent=spent+$2 WHERE id=$3", held, n, orgID); err != nil {
+		if err := updateOne(tx, "UPDATE orgs SET held=held-$1, spent=spent+$2 WHERE id=$3", r.held, n, r.orgID); err != nil {
 			return err
 		}
 		if target == "charge" {
-			err = updateOne(tx, `UPDATE keys SET calls=calls+1, input=input+$1, output=output+$2, spent=spent+$3
-				WHERE id=$4 AND org_id=$5`, counts.input, counts.output, n, keyID, orgID)
+			err := updateOne(tx, `UPDATE keys SET calls=calls+1, input=input+$1, output=output+$2, spent=spent+$3
+				WHERE id=$4 AND org_id=$5`, counts.input, counts.output, n, r.keyID, r.orgID)
 			if err != nil {
 				return err
 			}
 		}
 		update := "UPDATE ledger SET kind=$1, at=$2, input=$3, output=$4, amount=$5"
 		args := []any{target, time.Now().UnixMicro(), counts.input, counts.output, n, id}
-		if detailed && target == "charge" {
+		if r.detailed && target == "charge" {
 			update += ", cached_tokens=$7, reasoning_tokens=$8"
 			args = append(args, counts.cachedInput, counts.reasoning)
 		}

@@ -268,9 +268,9 @@ and the [platform tests](../../internal/gui/tests/billing-pages.test.cjs).
 4. [`serveWithMiddleware`](../../internal/gateway/middleware.go) runs the
    operator's synchronous middleware without personal conversation
    recording, previous response lookup or recall hooks.
-   [`accountAllowed`](../../internal/gateway/key_models.go) filters
-   subscription accounts, including fallback candidates. Use providers
-   configured with API keys. Operators control the middleware, model
+   [`accountAllowed`](../../internal/gateway/key_models.go) permits API key
+   providers and, in dedicated billing mode, [Codex subscriptions](#codex-subscriptions).
+   This applies to groups and fallbacks. Operators control the middleware, model
    routing, diagnostics and archives. The billing database has no prompt
    or reply bodies.
 5. [`serveTurn`](../../internal/gateway/gateway.go) passes only the final
@@ -304,6 +304,29 @@ Available funds are
 `max(credited − spent − held, 0)`. A provider may add context or generate
 more than reserved. Any excess over cumulative funding is outstanding debt
 and blocks new calls until funded. A later credit first clears debt.
+
+### Codex subscriptions
+
+On a gateway running with `MAGPIE_BILLING_ONLY=1`, a priced request may
+use a configured [built-in Codex account](../../internal/provider/account.go)
+within its usual model and routing restrictions. Other subscriptions stay
+private. A mixed personal gateway keeps all subscriptions private.
+
+[`codexBodyOf`](../../internal/provider/codex_request.go) can add instructions
+and removes the client's output cap. Before signing each attempt,
+[`prepareOrganizationCodex`](../../internal/gateway/organization_codex.go)
+checks the final request size and model output limit. An unknown ceiling
+blocks transmission. [`ExtendReservation`](../../internal/billing/extend.go)
+locks the existing hold then the organization, using the original rate
+snapshot. Each estimate can only increase. Insufficient funds return 402
+and release the hold. Successful calls settle the actual reported tokens
+once, including cached input and reasoning at the configured rates.
+
+Each request uses a fresh upstream session, inline history and `store=false`.
+The [Codex transport](../../internal/gateway/codex_socket.go) skips pooled
+WebSocket continuations for these turns. Subscription quota errors stay
+inside the gateway. The [integration test](../../internal/gateway/organization_codex_test.go)
+uses a local Codex fixture to check both Chat and Responses.
 
 ## Compatibility and rollout
 

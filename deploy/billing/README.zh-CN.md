@@ -40,7 +40,7 @@ mv "$file.new" "$file"
 docker compose --env-file compose.env up -d --no-deps --force-recreate --wait app
 ```
 
-按[组织计费指南](../../docs/organization-billing.zh-CN.md)设置上游、模型价格、组织和充值。此镜像面向 API 上游，不含个人订阅的 CLI 和插件运行环境。新部署启用独立的人民币 PostgreSQL 账本，未导入任何本地服务数据。
+按[组织计费指南](../../docs/organization-billing.zh-CN.md)设置上游、模型价格、组织和充值。Compose 启用专用计费模式，已定价的组织请求可使用 API 上游和已配置的内置 Codex 订阅。登录 Codex 前请确认该账号可供组织使用，并核对可用模型和路由。镜像不含个人订阅的 CLI 和插件运行环境。新部署启用独立的人民币 PostgreSQL 账本，未导入任何本地服务数据。
 
 客户入口为 `https://api.example.com/organization/` 和 `/v1` 下的 models、chat/completions、responses、messages。未登录访问平台数据接口会返回 404。Caddy 通过 Let's Encrypt 申请证书并在到期前[自动续订](https://caddyserver.com/docs/automatic-https)，请保持域名、端口、时间同步和 `/data` 卷可用。运维时检查证书剩余天数、Caddy 续订错误、磁盘和备份。按业务负载设置外层限流。
 

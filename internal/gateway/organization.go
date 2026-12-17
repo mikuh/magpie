@@ -123,20 +123,20 @@ func organizationGuard(mux *routeMux, next http.Handler) http.Handler {
 	})
 }
 
-func orgError(w http.ResponseWriter, from provider.Protocol, err error) {
+func orgError(w http.ResponseWriter, from provider.Protocol, err error) int {
 	w.Header().Set("X-Should-Retry", "false")
 	switch {
 	case errors.Is(err, billing.ErrDenied):
-		writeErrorSaid(w, from, 401, "an active organization API key is required", "invalid_api_key", nil)
+		return writeErrorSaid(w, from, 401, "an active organization API key is required", "invalid_api_key", nil)
 	case errors.Is(err, billing.ErrFunds):
-		writeErrorSaid(w, from, 402, "insufficient organization balance for this request and its output limit", "insufficient_balance", nil)
+		return writeErrorSaid(w, from, 402, "insufficient organization balance for this request and its output limit", "insufficient_balance", nil)
 	case errors.Is(err, billing.ErrUnpriced):
-		writeErrorSaid(w, from, 403, "no active price for the requested model", "model_not_priced", nil)
+		return writeErrorSaid(w, from, 403, "no active price for the requested model", "model_not_priced", nil)
 	case errors.Is(err, billing.ErrInvalid):
-		writeError(w, from, 400, "this request is outside the billing limits")
+		return writeError(w, from, 400, "this request is outside the billing limits")
 	default:
 		log.Printf("organization billing unavailable: %v", err)
-		writeError(w, from, 503, "organization billing is temporarily unavailable")
+		return writeError(w, from, 503, "organization billing is temporarily unavailable")
 	}
 }
 
@@ -165,7 +165,7 @@ func (s *Server) organizationTurn(w http.ResponseWriter, r *http.Request, from p
 		return
 	}
 	w.Header().Set("X-Magpie-Billing-ID", id)
-	charge := orgCharge{limit: int(output)}
+	charge := orgCharge{hold: id, limit: int(output)}
 	if product != model {
 		// The alias belongs to the price schedule. Apply the same gateway
 		// normalization as a direct request for its target before routing.
@@ -322,6 +322,7 @@ func orgText(v any, depth int) bool {
 }
 
 type orgCharge struct {
+	hold                  string
 	alias                 string
 	limit                 int
 	usage                 Usage
